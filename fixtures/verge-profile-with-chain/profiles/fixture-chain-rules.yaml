@@ -1,0 +1,9 @@
+# Clash Verge rules enhancement template (matches real Verge 2.5.1 structure)
+prepend:
+  - DOMAIN-SUFFIX,prepend.example.invalid,Proxy
+  - DOMAIN,geoip.example.invalid,DIRECT
+  - MATCH,DIRECT
+append:
+  - DOMAIN-SUFFIX,append.example.invalid,Proxy
+delete:
+  - DOMAIN-SUFFIX,delete.example.invalid,Proxy

@@ -1,0 +1,5 @@
+mode: rule
+mixed-port: 7897
+allow-lan: false
+rules:
+  - MATCH,DIRECT

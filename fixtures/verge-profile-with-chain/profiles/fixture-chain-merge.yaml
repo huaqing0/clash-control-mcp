@@ -1,0 +1,10 @@
+dns:
+  enable: true
+  nameserver:
+    - https://example.invalid/dns-query
+tun:
+  enable: false
+  stack: system
+rules:
+  - DOMAIN-SUFFIX,merge.example.invalid,Proxy
+  - DOMAIN,key.example.invalid,DIRECT

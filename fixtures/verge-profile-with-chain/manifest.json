@@ -1,0 +1,14 @@
+{
+  "scenario": "profile-with-chain",
+  "description": "v0.5-A fixture: active profile with merge + script + rules references, plus a remote subscription profile entry",
+  "appVersion": "2.5.1",
+  "installations": ["/Applications/Clash Verge.app"],
+  "configRoots": ["/Users/example/Library/Application Support/example.invalid"],
+  "files": {
+    "profiles.yaml": "profiles.yaml with one active local profile (with merge/script/rules options) and one remote subscription profile",
+    "fixture-chain-active.yaml": "active local profile file",
+    "fixture-chain-merge.yaml": "merge file referenced by active profile option.merge",
+    "fixture-chain-script.js": "script file referenced by active profile option.script",
+    "fixture-chain-rules.yaml": "rules file referenced by active profile option.rules"
+  }
+}

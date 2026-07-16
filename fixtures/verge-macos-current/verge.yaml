@@ -1,0 +1,5 @@
+enable_system_proxy: false
+enable_tun_mode: false
+enable_external_controller: true
+verge_mixed_port: 7897
+default_latency_test: https://example.invalid/generate_204

@@ -1,0 +1,18 @@
+mode: rule
+mixed-port: 7897
+allow-lan: false
+proxies:
+  - name: example-node
+    type: Shadowsocks
+    server: 192.0.2.1
+    port: 8388
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - example-node
+      - DIRECT
+rules:
+  - DOMAIN-SUFFIX,example.invalid,Proxy
+  - DOMAIN,cdn.example.invalid,DIRECT
+  - MATCH,DIRECT

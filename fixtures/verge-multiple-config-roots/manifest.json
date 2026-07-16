@@ -1,0 +1,9 @@
+{
+  "scenario": "multiple-config-roots",
+  "installations": ["/Applications/Clash Verge.app"],
+  "configRoots": [
+    "/Users/example/Library/Application Support/example.invalid",
+    "/Applications/Clash Verge.app/Contents/data"
+  ],
+  "expected": "ambiguous"
+}

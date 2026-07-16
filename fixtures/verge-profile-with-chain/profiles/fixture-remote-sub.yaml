@@ -1,0 +1,9 @@
+mode: rule
+mixed-port: 7897
+proxies:
+  - name: remote-node
+    type: Shadowsocks
+    server: 192.0.2.2
+    port: 8388
+rules:
+  - MATCH,remote-node

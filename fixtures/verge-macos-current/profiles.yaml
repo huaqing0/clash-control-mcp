@@ -1,0 +1,6 @@
+current: fixture-active
+items:
+  - uid: fixture-active
+    type: local
+    name: Example Profile
+    file: fixture-active.yaml

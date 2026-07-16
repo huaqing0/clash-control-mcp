@@ -1,0 +1,28 @@
+current: fixture-chain-active
+items:
+  - uid: fixture-chain-active
+    type: local
+    name: Chain Example Profile
+    file: fixture-chain-active.yaml
+    option:
+      merge: fixture-chain-merge
+      script: fixture-chain-script
+      rules: fixture-chain-rules
+  - uid: fixture-chain-merge
+    type: merge
+    name: Chain Merge
+    file: fixture-chain-merge.yaml
+  - uid: fixture-chain-script
+    type: script
+    name: Chain Script Override
+    file: fixture-chain-script.js
+  - uid: fixture-chain-rules
+    type: rules
+    name: Chain Rules
+    file: fixture-chain-rules.yaml
+  - uid: fixture-remote-sub
+    type: remote
+    name: Remote Subscription Example
+    file: fixture-remote-sub.yaml
+    url: https://example.invalid/sub/abcdef0123456789
+    updated: 1730000000000

@@ -1,0 +1,6 @@
+{
+  "scenario": "macos-current",
+  "appVersion": "2.5.1",
+  "installations": ["/Applications/Clash Verge.app"],
+  "configRoots": ["/Users/example/Library/Application Support/example.invalid"]
+}

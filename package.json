@@ -1,0 +1,74 @@
+{
+  "name": "clash-control-mcp",
+  "version": "1.0.0-rc.1",
+  "description": "MCP Server for AI-safe Clash Verge Rev / Mihomo configuration management and network optimization",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huaqing0/clash-control-mcp.git"
+  },
+  "homepage": "https://github.com/huaqing0/clash-control-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/huaqing0/clash-control-mcp/issues"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "clash-control-mcp": "dist/index.js",
+    "clash-control-adapter": "scripts/adapter-cli.mjs"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "files": [
+    "dist",
+    "scripts/configure-clients.mjs",
+    "scripts/adapter-install-lib.mjs",
+    "scripts/adapter-app-transaction.mjs",
+    "scripts/adapter-patch-lib.mjs",
+    "scripts/adapter-acceptance.mjs",
+    "scripts/adapter-acceptance-runtime.mjs",
+    "scripts/adapter-cli.mjs",
+    "scripts/install-adapter.mjs",
+    "scripts/install-adapter-patch.mjs",
+    "scripts/generate-adapter-patch.mjs",
+    "scripts/verify-adapter-patch.mjs",
+    "scripts/uninstall-adapter-patch.mjs",
+    "scripts/upgrade-adapter.mjs",
+    "scripts/uninstall-adapter.mjs",
+    "scripts/verify-adapter-install.mjs",
+    "adapter-manifest.json",
+    "adapter-credentials.schema.json",
+    "ADAPTER-INSTALLATION.md",
+    "ADAPTER-PATCH-INSTALLATION.md",
+    "ADAPTER-RELEASE-CHECKLIST.md",
+    "README.md",
+    "ROADMAP.md",
+    "SECURITY.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --skipLibCheck scripts/smoke-test-controller.ts scripts/generate-artifacts.ts",
+    "dev": "tsc --watch",
+    "start": "node dist/index.js",
+    "setup": "npm run setup:core-legacy --",
+    "setup:core-legacy": "npm run build && node scripts/configure-clients.mjs",
+    "prepack": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke-test": "tsx scripts/smoke-test-controller.ts",
+    "adapter:patch:generate": "node scripts/generate-adapter-patch.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "yaml": "^2.3.4",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "tsx": "^4.6.2",
+    "typescript": "^5.3.2",
+    "vitest": "^4.1.10"
+  }
+}

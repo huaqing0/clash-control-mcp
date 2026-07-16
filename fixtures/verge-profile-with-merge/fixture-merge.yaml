@@ -1,0 +1,4 @@
+dns:
+  enable: true
+  nameserver:
+    - https://example.invalid/dns-query

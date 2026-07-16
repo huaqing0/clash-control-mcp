@@ -1,0 +1,6 @@
+{
+  "scenario": "portable",
+  "installations": ["/Applications/Clash Verge.app"],
+  "configRoots": ["/Applications/Clash Verge.app/Contents/data"],
+  "expectedConfigRoot": "/Applications/Clash Verge.app/Contents/data"
+}

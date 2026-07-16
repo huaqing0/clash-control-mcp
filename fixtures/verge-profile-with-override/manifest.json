@@ -1,0 +1,5 @@
+{
+  "scenario": "profile-with-override",
+  "profile": "fixture-profile.yaml",
+  "override": "fixture-override.yaml"
+}

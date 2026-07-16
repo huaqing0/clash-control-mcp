@@ -1,0 +1,6 @@
+{
+  "scenario": "unknown-version",
+  "appVersion": "99.0.0-example",
+  "expectedCompatibility": "compatible",
+  "writeFeaturesEnabled": false
+}

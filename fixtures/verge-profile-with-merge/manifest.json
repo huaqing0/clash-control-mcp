@@ -1,0 +1,5 @@
+{
+  "scenario": "profile-with-merge",
+  "profile": "fixture-profile.yaml",
+  "merge": "fixture-merge.yaml"
+}
