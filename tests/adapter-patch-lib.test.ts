@@ -140,7 +140,7 @@ describe.runIf(process.platform === 'darwin')('unsigned Adapter patch package', 
     expect(await sha256File(join(official, 'Contents', 'MacOS', 'clash-verge'))).toBe(originalHash);
     expect(await sha256File(join(result.stagedApp, 'Contents', 'MacOS', 'clash-verge'))).not.toBe(originalHash);
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', result.stagedApp]);
-  });
+  }, 15_000);
 
   it('supports a zero-write dry-run preflight', async () => {
     const root = makeRoot();

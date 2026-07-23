@@ -2,7 +2,7 @@
 
 Review date: 2026-07-24
 
-Reviewed baseline: `6b87b930697086c52fd6ac60830c48de84760350`
+Reviewed baseline: `002b841` plus the release-candidate changes in this branch
 
 ## Conclusion
 
@@ -15,12 +15,14 @@ The official Codex Security Entire Codebase Deep Scan was stopped before it
 produced discovery or validation results. At the release owner's direction, it
 was not restarted and is **not** represented as completed or passed. Under that
 explicitly accepted limitation, the source release candidate is ready for a
-GitHub review/merge workflow. Creating a GitHub Release, publishing to npm, and
-shipping a signed/notarized Adapter remain separate actions.
+GitHub review/merge workflow and an explicitly labelled pre-release on GitHub
+and npm's `next` channel.
 
-The unsigned Apple Silicon Adapter patch remains a clearly labelled local QA
-artifact. It should not be represented as a signed or notarized production
-binary.
+The supported end-user release requires the Adapter. The unsigned Apple Silicon
+Adapter patch is an experimental release-candidate artifact; it must not be
+represented as a signed, notarized, stable, or production-ready binary. A
+Core-only installation remains a degraded recovery/development path, not a
+supported end-user product choice.
 
 ## Confirmed Issues Fixed
 
@@ -44,6 +46,12 @@ binary.
   until the MCP SDK updates its range.
 - Production-only and complete dependency audits both report zero
   vulnerabilities after the update.
+- The Adapter JavaScript dependency graph was upgraded and overridden where
+  required; its complete `pnpm audit` now reports zero known vulnerabilities.
+- The Adapter Rust graph was upgraded for Tauri origin confusion, tar PAX
+  parsing, `serde_with`, `crossbeam-epoch`, `quinn-proto`, and `anyhow`
+  advisories. The unused AES ZIP feature was removed to eliminate the affected
+  `cmov` dependency.
 
 ### Secret and privacy handling
 
@@ -108,6 +116,13 @@ binary.
   build.
 - Expanded CI path filters to cover packaged manifests, schemas, documentation,
   metadata, and configuration examples.
+- Made the Adapter mandatory in the supported installation flow and removed the
+  public Core-only setup choice.
+- Restricted this release candidate's npm metadata to macOS on Apple Silicon
+  and documented the exact supported Clash Verge Rev 2.5.1 baseline.
+- Kept npm installation non-destructive: the package installs the CLI, while
+  the user explicitly downloads and runs the exact version-pinned transactional
+  Adapter patch installer.
 
 ## Deep Scan False Positives
 
@@ -133,8 +148,11 @@ are reported separately and are not relabelled as Deep Scan results.
   verification reduces port-squatting exposure but is not a same-user sandbox.
 - Legacy Adapter installations without a `VERIFIED` acceptance lineage require
   restoration from a trusted official-App backup followed by a fresh install.
-- The unsigned patch flow is intentionally limited to local QA and has no
-  external signing/notarization trust anchor.
+- The public Adapter release candidate is ad-hoc signed, not Developer ID
+  signed, and not notarized. macOS may display security warnings, and this is
+  not a stable production distribution.
+- The release candidate is limited to macOS on Apple Silicon, the official
+  Clash Verge Rev 2.5.1 App, and Node.js 20.19 or newer.
 - The official Codex Security Deep Scan remains incomplete by explicit release
   decision. No claim of official entire-codebase scan coverage is made.
 - `@hono/node-server` is temporarily pinned through an npm override to a
@@ -143,6 +161,15 @@ are reported separately and are not relabelled as Deep Scan results.
 - Published `package.json` retains development scripts whose source-only inputs
   are not all included in the runtime tarball. Runtime entrypoints and lifecycle
   CLI dependencies are complete; this is a low-priority package-polish item.
+- RustSec still reports two `quick-xml` advisories in lockfile dependencies that
+  are reached only through Windows notification and Linux Wayland crates; target
+  graph checks confirm neither version is built for `aarch64-apple-darwin`.
+- RustSec informational warnings remain for a Linux-only `glib`, an unused
+  vulnerable `lru::IterMut` API in a transitive timer crate, and a build-only
+  legacy `rand`. The cross-platform lock also retains several unmaintained
+  transitive crates, primarily from GTK3/Linux and parser/build tooling. These
+  are not confirmed vulnerabilities in the supported macOS artifact and remain
+  upstream dependency-maintenance limitations.
 
 ## Verification Evidence
 
@@ -156,35 +183,41 @@ are reported separately and are not relabelled as Deep Scan results.
 | npm audit, production dependencies | 0 vulnerabilities |
 | npm audit, all dependencies | 0 vulnerabilities |
 | `git diff --check` | Passed |
-| Actual `npm pack` | 278 files |
-| Tarball size | 501,425 bytes |
-| Unpacked size | 2,343,775 bytes |
-| Tarball SHA-256 | `72a0b51625c470f0689eb23b895b47feabc5bf1c00976dd237dda909ff2c93cf` |
+| Actual `npm pack` | 277 files |
+| Tarball size | 497,503 bytes |
+| Unpacked size | 2,329,220 bytes |
+| Tarball SHA-256 | `5f7585504010bae0401de74f91daf9ac36e5cbd0d65966c8e9cfda72946bef7c` |
 | Current tree gitleaks scan | 0 findings |
 | Actual extracted package gitleaks scan | 0 findings |
-| Full Git history gitleaks scan | 0 findings across 4 commits |
+| Full Git history gitleaks scan | 0 findings across the reviewed MCP and Adapter histories |
 | Developer-specific path/disk-name scan | 0 package and 0 history matches |
 | Package symlinks or writable files | None |
 | Missing packaged relative imports | None |
 | Required runtime and CLI entries | Present |
 | Forbidden tests/fixtures/backups/CI files in package | None |
 | Isolated production dependency install | 95 packages installed successfully |
-| Packaged lifecycle command help | 7 of 7 commands passed |
+| Packaged Adapter CLI help | Passed from an isolated global tarball install |
 | Packaged MCP startup without Secret | Failed closed with the documented error |
 | Packaged MCP startup with synthetic Secret | Clean exit on stdin EOF |
 | Live Adapter read-only verification | Passed in explicit unsigned-QA mode; listener identity verified, Profile read and MCP handshake succeeded; no files modified |
+| Adapter JavaScript audit | 0 known vulnerabilities |
+| Adapter Rust audit | Supported macOS target has no applicable known vulnerability; platform-only and informational lockfile warnings documented above |
+| Adapter TypeScript/lint/format/web build | Passed |
+| Adapter Rust format/tests | Passed; 139 tests passed and 1 documentation test intentionally ignored |
+| Optimized Adapter App build | Passed for macOS Apple Silicon |
+| Isolated patch reconstruction | Passed from the verified official 2.5.1 App; `/Applications` was not modified |
+| Adapter patch ZIP | Structure and internal hashes verified; SHA-256 `c82f0601d827f1a046eb72053c8a0d7ab59302166ff9cd8ab459dc9c446da04f` |
 | GitHub private vulnerability reporting | Enabled |
 | GitHub Actions versions | `actions/checkout@v7.0.0`, `actions/setup-node@v7.0.0` |
 
 ## Remaining User Decisions
 
-1. Review and merge the GitHub pull request if the source changes are accepted.
-2. Decide whether the unsigned QA patch remains a separate pre-release artifact
-   or is replaced by a signed/notarized distribution.
-3. Decide separately whether to create a GitHub Release/tag and publish the npm
-   package.
-4. If official Codex Security coverage is required later, run a new Entire
+1. Authenticate npm on this Mac before publishing `1.0.0-rc.1` to the `next`
+   channel; GitHub authentication is already available.
+2. Decide later whether a signed/notarized Adapter is required before promoting
+   the release candidate to the stable npm channel.
+3. If official Codex Security coverage is required later, run a new Entire
    Codebase Deep Scan and manually validate its completed findings.
 
-No npm publish, GitHub Release, merge, or destructive real App
-install/uninstall was performed during this review.
+At the time this report was updated, no npm publish, GitHub Release, merge, or
+destructive real App install/uninstall had been performed during this review.

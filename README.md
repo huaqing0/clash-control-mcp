@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## What This Does
 
-Clash Control MCP exposes Clash Verge Rev's configuration and Mihomo's runtime state to AI agents (Codex, ZCode, Claude Code) through the Model Context Protocol. Agents can:
+Clash Control MCP exposes Clash Verge Rev's configuration and Mihomo's runtime state to AI agents (Codex, ZCode, Claude Code) through the Model Context Protocol. The supported end-user product includes the authenticated Adapter; Core-only setup is retained only as a degraded recovery/development path and is not a release installation choice. Agents can:
 
 - Detect Clash Verge Rev installation, version, and config paths
 - Read Mihomo runtime status (version, mode, ports, connections, traffic)
@@ -17,98 +17,56 @@ Clash Control MCP exposes Clash Verge Rev's configuration and Mihomo's runtime s
 
 The original v0.1 tools remain read-only. v0.2-A adds two runtime-only operations: allowlisted delay testing and confirmed proxy selection with verification and rollback. It does not modify persistent configuration, DNS, TUN, or system proxy settings.
 
-## Install from npm
+## Full Installation (Adapter Required)
 
-Requirements: Node.js 20.19.0 or newer, Clash Verge Rev 2.0.0 or newer, and
-an enabled Mihomo external controller with a non-empty secret.
+The `v1.0.0-rc.1` end-user release supports only macOS Apple Silicon (`arm64`),
+official Clash Verge Rev `2.5.1`, and Node.js `20.19.0` or newer. The npm
+package deliberately has no Core-only setup command.
 
-```bash
-npm install --global clash-control-mcp
-```
-
-Generic MCP client configuration:
-
-```json
-{
-  "mcpServers": {
-    "clash-control": {
-      "command": "clash-control-mcp",
-      "args": [],
-      "env": {
-        "CLASH_CONTROLLER_URL": "http://127.0.0.1:9097",
-        "CLASH_CONTROLLER_SECRET": "your-secret"
-      }
-    }
-  }
-}
-```
-
-Keep the client configuration private because stdio MCP clients must supply the
-Controller secret to the server process. The server validates the Controller
-URL as an HTTP(S) origin without embedded credentials, path, query, or fragment.
-
-## Core MCP Setup from Source
+1. Install the MCP and its verified lifecycle installer:
 
 ```bash
-git clone https://github.com/huaqing0/clash-control-mcp.git
-cd clash-control-mcp
-npm install
-npm run build
-npm run setup -- --all
+npm install --global clash-control-mcp@next
 ```
 
-This legacy core-only setup keeps the official Clash Verge App unchanged. It
-detects the local controller, backs up the selected client configurations, and
-installs the MCP server into Codex and ZCode. The controller secret is never
-printed, but it must be stored in each selected client's private MCP config.
-
-Install only one client:
+2. Download the matching Adapter patch from the
+[`v1.0.0-rc.1` GitHub Release](https://github.com/huaqing0/clash-control-mcp/releases/tag/v1.0.0-rc.1),
+or use GitHub CLI:
 
 ```bash
-npm run setup -- --codex
-npm run setup -- --zcode
+gh release download v1.0.0-rc.1 \
+  --repo huaqing0/clash-control-mcp \
+  --pattern 'Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64.zip'
+unzip Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64.zip
 ```
 
-The supported Adapter installer below configures TRAE's detected global MCP
-file; it never creates a project-local `.trae/mcp.json`. Use that path for
-Codex, ZCode, or TRAE when testing Profile refresh/activation.
-
-Restart the configured client, then ask it to call `clash.capabilities`.
-
-Uninstall the managed entries:
+3. Run the zero-write preflight while Clash Verge is still open:
 
 ```bash
-npm run setup -- --all --uninstall
+clash-control-adapter patch-install \
+  --patch-package "$PWD/Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64" \
+  --dry-run
 ```
 
-Upgrade a source installation by pulling the new code and running the same
-setup command again. The managed entry is replaced rather than duplicated:
+4. Quit Clash Verge completely, install the full product, then restart Clash
+Verge and the configured MCP clients:
 
 ```bash
-git pull
-npm install
-npm run setup -- --all
+clash-control-adapter patch-install \
+  --patch-package "$PWD/Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64" \
+  --clients codex,zcode,trae
+clash-control-adapter patch-verify
 ```
 
-The installer creates private backups beside the Codex and ZCode config files,
-uses atomic replacement, rejects symlink/hard-link or ownership-unsafe config
-files, and refuses to overwrite an unmanaged `clash-control` entry. Because
-stdio MCP clients must pass the controller secret to the server, the secret is
-stored in the client's local configuration; never publish or share those files.
-
-If auto-detection is unavailable, provide the values only for the setup process:
-
-```bash
-CLASH_CONTROLLER_URL=http://127.0.0.1:9097 \
-CLASH_CONTROLLER_SECRET='your-secret' \
-npm run setup -- --all
-```
+The installer detects the local Controller, creates verifiable backups, writes
+the managed client entries, and never prints the Controller secret or Adapter
+token. After verification, call `clash.capabilities`; the Adapter handshake
+must be authenticated and available for the installation to be accepted.
 
 ## Clash Verge Adapter Lifecycle
 
-Profile refresh, activation, and future Verge-memory synchronization require
-the companion Adapter App. From a source checkout, use the single lifecycle
-entrypoint (Node.js 20.19.0 or newer):
+The Adapter is part of the supported product, not an optional feature tier.
+From a source checkout, maintainers use the same lifecycle entrypoint:
 
 ```bash
 npm ci
@@ -118,9 +76,9 @@ npm exec -- clash-control-adapter install --help
 ```
 
 It provides `install`, `upgrade`, `verify`, `uninstall`, `patch-install`,
-`patch-verify`, and `patch-uninstall`. Full installation
-requires a separately built and validated Adapter `.app`; it does not download
-or silently replace Clash Verge. See [ADAPTER-INSTALLATION.md](ADAPTER-INSTALLATION.md)
+`patch-verify`, and `patch-uninstall`. Installation requires an explicitly
+downloaded, version-pinned release patch or a separately built and validated
+Adapter `.app`; npm installation alone never replaces Clash Verge. See [ADAPTER-INSTALLATION.md](ADAPTER-INSTALLATION.md)
 for the dry-run-first workflow, supported global client paths, recovery model,
 and recovery rules. Users of the version-pinned Apple Silicon unsigned patch
 should follow [ADAPTER-PATCH-INSTALLATION.md](ADAPTER-PATCH-INSTALLATION.md).
@@ -399,10 +357,9 @@ The four write tools require authenticated Adapter capability `settings.verge-pr
 
 | Component | Platform | Verge Rev Version | Status |
 |---|---|---|---|
-| Core MCP controller/read/runtime tools | macOS; other Node.js platforms may use Controller-only features | 2.5.1 | tested |
-| Core MCP controller/read/runtime tools | same as above | 2.0.0+ | compatible, not fully tested |
-| Companion Adapter App and lifecycle installer | macOS | 2.5.1 | only currently accepted upstream version |
-| Unsigned patch package | macOS Apple Silicon (`arm64`) | 2.5.1 | QA/community distribution only; not notarized |
+| Full MCP + Adapter product | macOS Apple Silicon (`arm64`) | 2.5.1 | supported release path |
+| Unsigned patch package | macOS Apple Silicon (`arm64`) | 2.5.1 | required RC asset; not notarized |
+| Core-only degraded mode | development/recovery only | 2.0.0+ | not an end-user release path |
 | Any component | any | < 2.0.0 | unsupported |
 
 ## Security
@@ -423,9 +380,9 @@ The four write tools require authenticated Adapter capability `settings.verge-pr
 environment configuration. The Adapter token is stored separately in an
 owner-only `0600` credentials file and clients receive only its path.
 
-**Why are Adapter write tools blocked?** Official Clash Verge builds do not
-contain the authenticated Adapter. Read-only and supported Mihomo runtime tools
-continue to work; Adapter-owned writes fail closed.
+**Why are Adapter write tools blocked?** The required Adapter installation is
+missing, incomplete, or no longer verified. Read-only fallback remains available
+for diagnosis/recovery, but it is not considered a complete release install.
 
 **What do `PENDING_RESTART` and `RECOVERY_REQUIRED` mean?** `PENDING_RESTART`
 requires restarting Clash Verge and the MCP client, then running Adapter
