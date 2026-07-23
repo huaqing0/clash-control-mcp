@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { redactString, redactValue, hasSensitiveData } from '../src/redaction.js';
+import {
+  redactString,
+  redactUrlForDisplay,
+  redactValue,
+  redactValueWithSecrets,
+  hasSensitiveData,
+} from '../src/redaction.js';
 
 describe('redaction', () => {
   describe('redactString', () => {
@@ -76,6 +82,47 @@ describe('redaction', () => {
     it('handles null and undefined', () => {
       expect(redactValue(null)).toBeNull();
       expect(redactValue(undefined)).toBeUndefined();
+    });
+
+    it('redacts compound sensitive keys without hiding token file paths', () => {
+      const result = redactValue({
+        client_secret: 'client-value',
+        refreshToken: 'refresh-value',
+        webdav_password: 'webdav-value',
+        subscriptionUrl: 'https://private.example.invalid/credential-path',
+        tokenFile: '/tmp/credentials.json',
+      });
+      expect(result.client_secret).toBe('***');
+      expect(result.refreshToken).toBe('***');
+      expect(result.webdav_password).toBe('***');
+      expect(result.subscriptionUrl).toBe('***');
+      expect(result.tokenFile).toBe('/tmp/credentials.json');
+    });
+
+    it('removes exact runtime secrets echoed under innocuous keys', () => {
+      const exactSecret = 'exact-runtime-secret-value';
+      const result = redactValueWithSecrets({
+        error: `remote peer echoed ${exactSecret}`,
+        nested: [{ message: exactSecret }],
+      }, [exactSecret]);
+      expect(JSON.stringify(result)).not.toContain(exactSecret);
+    });
+  });
+
+  describe('redactUrlForDisplay', () => {
+    it('hides the host, path, query, fragment, and userinfo of configured URLs', () => {
+      const result = redactUrlForDisplay(
+        'https://user:password@private.example.invalid/secret/path?token=value#fragment',
+      );
+      expect(result).toBe('https://***');
+      expect(result).not.toContain('private.example.invalid');
+      expect(result).not.toContain('secret');
+      expect(result).not.toContain('value');
+    });
+
+    it('fails closed for non-HTTP and malformed values', () => {
+      expect(redactUrlForDisplay('file:///Users/alice/private')).toBe('***');
+      expect(redactUrlForDisplay('not a URL')).toBe('***');
     });
   });
 

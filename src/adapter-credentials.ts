@@ -31,6 +31,7 @@ import {
 } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { homedir } from 'node:os';
+import { parseBoundedIntegerEnv } from './env-config.js';
 
 /** 凭据文件最大大小 (4 KiB) */
 const MAX_CREDENTIALS_FILE_SIZE = 4 * 1024;
@@ -352,7 +353,13 @@ export function resolveAdapterConfig(): {
     return {
       url: creds.endpoint,
       token: creds.token,
-      timeoutMs: parseInt(process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS ?? '30000', 10),
+      timeoutMs: parseBoundedIntegerEnv(
+        'CLASH_VERGE_ADAPTER_TIMEOUT_MS',
+        process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS,
+        30_000,
+        1_000,
+        60_000,
+      ),
       protocolVersion: creds.protocolVersion,
     };
   }
@@ -371,7 +378,13 @@ export function resolveAdapterConfig(): {
     return {
       url: envUrl,
       token: envToken,
-      timeoutMs: parseInt(process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS ?? '30000', 10),
+      timeoutMs: parseBoundedIntegerEnv(
+        'CLASH_VERGE_ADAPTER_TIMEOUT_MS',
+        process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS,
+        30_000,
+        1_000,
+        60_000,
+      ),
     };
   }
 

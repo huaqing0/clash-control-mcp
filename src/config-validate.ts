@@ -218,7 +218,7 @@ export function validateWorkspace(
   }
 
   // 5. Risk assessment
-  const risk = assessRisk(ws);
+  const risk = assessWorkspaceRisk(ws);
 
   // Determine overall validity
   const failedChecks = checks.filter((c) => c.status === 'failed');
@@ -355,11 +355,12 @@ function validateSchema(config: Record<string, unknown>): string[] {
  * - Medium risk: ipv6, sniffer, proxy-groups
  * - High risk: allow-lan, external-controller, secret, bind-address, ports, TUN, DNS override, system proxy
  */
-function assessRisk(ws: Workspace): RiskAssessment {
+export function assessWorkspaceRisk(ws: Workspace): RiskAssessment {
   const details: Array<{ change: string; risk: RiskLevel; reason: string }> = [];
   let highCount = 0;
   let mediumCount = 0;
   let lowCount = 0;
+  const ruleRemovalCount = ws.changes.filter((entry) => entry.change.type === 'rule_remove').length;
 
   for (const applied of ws.changes) {
     const change = applied.change;
@@ -383,7 +384,7 @@ function assessRisk(ws: Workspace): RiskAssessment {
       }
       case 'merge_section': {
         const section = change.section ?? '';
-        if (section === 'tun' || section === 'dns') {
+        if (section === 'tun' || section === 'dns' || HIGH_RISK_KEYS.has(section)) {
           risk = 'high';
           reason = `${section.toUpperCase()} is a high-risk section requiring strong confirmation (§15)`;
         } else if (MEDIUM_RISK_SECTIONS.has(section)) {
@@ -401,8 +402,13 @@ function assessRisk(ws: Workspace): RiskAssessment {
         break;
       }
       case 'rule_remove': {
-        risk = 'low';
-        reason = 'Rule removal is low-risk (§15)';
+        if (ruleRemovalCount > 10) {
+          risk = 'high';
+          reason = 'Removing more than 10 rules is a high-risk batch change (§15)';
+        } else {
+          risk = 'low';
+          reason = 'Rule removal is low-risk (§15)';
+        }
         break;
       }
     }

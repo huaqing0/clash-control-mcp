@@ -44,6 +44,9 @@ import {
   acquireAdapterOperationLock,
   findLatestOfficialBackupManifest,
   getClientConfigPaths,
+  resolveManagedClientSelection,
+  restoreClientConfigBackup,
+  verifyControllerReadOnly,
   verifyControllerNetworkReadOnly,
   CREDENTIALS_PATH,
   nodePath,
@@ -123,7 +126,119 @@ describe('adapter-install-lib', () => {
     rmSync(tempHome, { recursive: true, force: true });
   });
 
+  describe('managed client lifecycle binding', () => {
+    it('reuses the verified client set when --clients is omitted', () => {
+      expect(resolveManagedClientSelection(
+        ['codex', 'zcode', 'trae'],
+        false,
+        ['trae', 'codex'],
+      )).toEqual(['trae', 'codex']);
+    });
+
+    it('accepts only an order-independent exact explicit client set', () => {
+      expect(resolveManagedClientSelection(
+        ['zcode', 'codex'],
+        true,
+        ['codex', 'zcode'],
+      )).toEqual(['codex', 'zcode']);
+      expect(() => resolveManagedClientSelection(
+        ['codex'],
+        true,
+        ['codex', 'zcode'],
+      )).toThrow(/exactly match/);
+      expect(() => resolveManagedClientSelection(
+        ['codex', 'zcode', 'trae'],
+        true,
+        ['codex', 'zcode'],
+      )).toThrow(/exactly match/);
+    });
+
+    it('rejects missing, duplicate, or unknown recorded client sets', () => {
+      expect(() => resolveManagedClientSelection([], false, []))
+        .toThrow(/missing or empty/);
+      expect(() => resolveManagedClientSelection([], false, ['codex', 'codex']))
+        .toThrow(/duplicates/);
+      expect(() => resolveManagedClientSelection([], false, ['codex', 'unknown']))
+        .toThrow(/unknown client/);
+    });
+  });
+
+  describe('client config rollback', () => {
+    it('restores an existing config byte-for-byte and is idempotent', async () => {
+      const zcodeConfig = join(tempHome, '.zcode', 'cli', 'config.json');
+      mkdirSync(dirname(zcodeConfig), { recursive: true });
+      const original = `${JSON.stringify({ keep: true }, null, 2)}\n`;
+      writeFileSync(zcodeConfig, original, { mode: 0o600 });
+
+      const change = await configureZcode(controller, TOKEN_FILE_PATH, false);
+      expect(readFileSync(zcodeConfig, 'utf8')).not.toBe(original);
+
+      await expect(restoreClientConfigBackup(change)).resolves.toMatchObject({
+        status: 'RESTORED',
+        configPath: zcodeConfig,
+      });
+      expect(readFileSync(zcodeConfig, 'utf8')).toBe(original);
+      await expect(restoreClientConfigBackup(change)).resolves.toMatchObject({
+        status: 'ALREADY_RESTORED',
+      });
+      unlinkSync(change.backupPath);
+      await expect(restoreClientConfigBackup(change)).resolves.toMatchObject({
+        status: 'ALREADY_RESTORED',
+      });
+    });
+
+    it('removes a config created by the failed operation and is idempotent', async () => {
+      const zcodeConfig = join(tempHome, '.zcode', 'cli', 'config.json');
+      const change = await configureZcode(controller, TOKEN_FILE_PATH, false);
+      expect(existsSync(zcodeConfig)).toBe(true);
+
+      await expect(restoreClientConfigBackup(change)).resolves.toMatchObject({
+        status: 'REMOVED',
+      });
+      expect(existsSync(zcodeConfig)).toBe(false);
+      await expect(restoreClientConfigBackup(change)).resolves.toMatchObject({
+        status: 'ALREADY_REMOVED',
+      });
+    });
+
+    it('fails closed instead of overwriting a user change made after installation', async () => {
+      const zcodeConfig = join(tempHome, '.zcode', 'cli', 'config.json');
+      mkdirSync(dirname(zcodeConfig), { recursive: true });
+      writeFileSync(zcodeConfig, '{"keep":true}\n', { mode: 0o600 });
+      const change = await configureZcode(controller, TOKEN_FILE_PATH, false);
+      const userChange = '{"user":"changed-after-install"}\n';
+      writeFileSync(zcodeConfig, userChange, { mode: 0o600 });
+
+      await expect(restoreClientConfigBackup(change)).rejects.toThrow(
+        /changed after installation/,
+      );
+      expect(readFileSync(zcodeConfig, 'utf8')).toBe(userChange);
+    });
+
+    it('fails closed when the recorded backup is missing', async () => {
+      const zcodeConfig = join(tempHome, '.zcode', 'cli', 'config.json');
+      mkdirSync(dirname(zcodeConfig), { recursive: true });
+      writeFileSync(zcodeConfig, '{"keep":true}\n', { mode: 0o600 });
+      const change = await configureZcode(controller, TOKEN_FILE_PATH, false);
+      expect(change.backupPath).toBeTruthy();
+      unlinkSync(change.backupPath);
+
+      await expect(restoreClientConfigBackup(change)).rejects.toThrow(
+        /failed to open client config safely/,
+      );
+      expect(readFileSync(zcodeConfig, 'utf8')).toContain(MCP_SERVER_KEY);
+    });
+  });
+
   describe('read-only Controller network verification', () => {
+    it('rejects an empty successful Controller response', async () => {
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(new Response('', { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ proxies: {} }), { status: 200 })));
+
+      await expect(verifyControllerReadOnly(controller)).resolves.toBe(false);
+    });
+
     it('uses the delay endpoint without changing proxy selection', async () => {
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -359,10 +474,19 @@ describe('adapter-install-lib', () => {
       let callbackSawOriginal = false;
 
       await expect(configureCodex(controller, TOKEN_FILE_PATH, false, {
-        beforeWrite: async ({ backupPath, installedHash }: { backupPath: string; installedHash: string }) => {
+        beforeWrite: async ({
+          backupPath,
+          installedHash,
+          originalHash,
+        }: {
+          backupPath: string;
+          installedHash: string;
+          originalHash: string;
+        }) => {
           callbackSawOriginal = readFileSync(codexConfig, 'utf8') === original;
           expect(readFileSync(backupPath, 'utf8')).toBe(original);
           expect(installedHash).toMatch(/^[a-f0-9]{64}$/);
+          expect(originalHash).toMatch(/^[a-f0-9]{64}$/);
           throw new Error('outer journal unavailable');
         },
       })).rejects.toThrow(/outer journal unavailable/);
@@ -634,6 +758,31 @@ describe('adapter-install-lib', () => {
       writeFileSync(defaultTraeConfig, JSON.stringify({ mcpServers: {} }, null, 2) + '\n', { mode: 0o600 });
 
       await expect(verifyTrae(customTraeConfig)).resolves.toBe(true);
+    });
+
+    it('updates an exact journal-recorded TRAE path without rediscovering a new path', async () => {
+      const recordedTraeConfig = join(tempHome, 'recorded-trae', 'mcp.json');
+      process.env.TRAE_MCP_CONFIG = recordedTraeConfig;
+      await configureTrae(controller, TOKEN_FILE_PATH, false);
+      const before = readFileSync(recordedTraeConfig, 'utf8');
+
+      delete process.env.TRAE_MCP_CONFIG;
+      for (const path of [
+        join(tempHome, 'Library', 'Application Support', 'TRAE SOLO CN', 'User', 'mcp.json'),
+        join(tempHome, '.trae', 'mcp.json'),
+      ]) {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, '{}\n', { mode: 0o600 });
+      }
+
+      await expect(configureTrae(
+        { ...controller, controllerUrl: 'http://127.0.0.1:9098' },
+        TOKEN_FILE_PATH,
+        false,
+        { configPath: recordedTraeConfig },
+      )).resolves.toMatchObject({ configPath: recordedTraeConfig });
+      expect(readFileSync(recordedTraeConfig, 'utf8')).not.toBe(before);
+      expect(readFileSync(recordedTraeConfig, 'utf8')).toContain('127.0.0.1:9098');
     });
 
     it('uninstallZcode refuses to delete a user-taken-over clash-control key', async () => {

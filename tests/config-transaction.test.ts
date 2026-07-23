@@ -381,6 +381,42 @@ rules:
       ).rejects.toThrow(ClashControlMcpError);
     });
 
+    it.each([
+      ['dns', { 'enhanced-mode': 'redir-host' }],
+      ['proxy-providers', { Example: { type: 'http', url: 'https://example.invalid/provider.yaml' } }],
+      ['rule-providers', { Example: { type: 'http', url: 'https://example.invalid/rules.yaml' } }],
+    ])('rejects high-risk merge_section %s before an authenticated Adapter write', async (section, patch) => {
+      const workspaceId = prepareValidatedWorkspace([
+        { type: 'merge_section', section, patch },
+      ]);
+      const generatedConfigPath = join(tempDir, 'clash-verge.yaml');
+      writeFileSync(generatedConfigPath, sampleMergeYaml, 'utf8');
+      const detection = makeDetection({
+        generatedConfigPath,
+        profilesYaml: {
+          current: 'profile001',
+          items: [
+            { uid: 'profile001', type: 'remote', name: 'Test Profile', file: 'profile001.yaml', option: { merge: 'merge001' } },
+            { uid: 'merge001', type: 'merge', name: 'Test Merge', file: 'merge001.yaml' },
+          ],
+        },
+      });
+      const adapterCall = vi.fn(async () => {
+        throw new Error('high-risk generic Adapter write was reached');
+      });
+      const adapter = { updateProfileFile: adapterCall } as unknown as VergeAdapterClient;
+
+      await expect(
+        applyTransaction(
+          client,
+          detection,
+          { workspaceId, confirmed: true },
+          { adapter, adapterCapabilities: ['config.workspace-apply'] },
+        )
+      ).rejects.toThrow(/Generic workspace apply cannot execute high-risk owners/);
+      expect(adapterCall).not.toHaveBeenCalled();
+    });
+
     it('allows low-risk: set unified-delay', async () => {
       const workspaceId = prepareValidatedWorkspace([
         { type: 'set', key: 'unified-delay', value: true },

@@ -15,7 +15,7 @@ import type { VergeDetectionResult } from '../verge-detector.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'yaml';
-import { redactValue, redactString } from '../redaction.js';
+import { redactValue, redactString, redactUrlForDisplay } from '../redaction.js';
 
 // --- Config summary helper ---
 
@@ -500,7 +500,7 @@ export function getGeneratedProxyProviderHealthChecks(
           'health-check': {
             enable: hcRecord['enable'],
             interval: hcRecord['interval'],
-            url: hcRecord['url'] ? redactString(String(hcRecord['url'])) : undefined,
+            url: hcRecord['url'] ? redactUrlForDisplay(String(hcRecord['url'])) : undefined,
             lazy: hcRecord['lazy'],
             timeout: hcRecord['timeout'],
           },

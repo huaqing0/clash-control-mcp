@@ -17,7 +17,11 @@ const REDACTION_PATTERNS: Array<{ label: string; regex: RegExp; replacement: str
   { label: 'sub_token', regex: /(?<=[?&\s]|^)token=[^&\s]+/gi, replacement: 'token=***' },
   { label: 'sub_key', regex: /(?<=[?&\s]|^)key=[^&\s]+/gi, replacement: 'key=***' },
   // general API keys, secrets, passwords in URLs or error messages
-  { label: 'api_key', regex: /(?<=[?&\s]|^)((?:api_key|apikey|secret|password|passwd)=)[^&\s]+/gi, replacement: '$1***' },
+  {
+    label: 'api_key',
+    regex: /(?<=[?&\s]|^)((?:api_key|apikey|access_token|refresh_token|client_secret|secret|password|passwd)=)[^&\s]+/gi,
+    replacement: '$1***',
+  },
   // v1.0 整改 P1-5: node credential URL schemes — redact everything after scheme://
   { label: 'node_credential_url', regex: /\b(ss|vmess|trojan|hysteria2?|vless|tuic|shadowsocks|socks5):\/\/[^\s"'<>]+/gi, replacement: '$1://***' },
   // v1.0 整改 P1-5: local sensitive paths — redact user home directory paths
@@ -39,6 +43,23 @@ export function redactString(input: string): string {
 }
 
 /**
+ * Render a configuration-derived URL without exposing its host, path, query,
+ * fragment, or userinfo. Callers may separately preserve exact allowlisted
+ * public URLs when those values are useful evidence.
+ */
+export function redactUrlForDisplay(input: string): string {
+  try {
+    const url = new URL(input);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      return `${url.protocol}//***`;
+    }
+  } catch {
+    // Fall through to the fail-closed placeholder.
+  }
+  return '***';
+}
+
+/**
  * Deep-redact an object: recursively walk and redact all string values.
  * Also redacts known sensitive keys entirely.
  */
@@ -52,6 +73,13 @@ const SENSITIVE_KEYS = new Set([
   'authorization',
   'authorizationheader',
   'bearer',
+  'accesstoken',
+  'refreshtoken',
+  'clientsecret',
+  'controllersecret',
+  'webdavpassword',
+  'subscriptionurl',
+  'providerurl',
 ]);
 
 export function redactValue<T>(value: T): T {
@@ -64,7 +92,7 @@ export function redactValue<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
     const result: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEYS.has(key.toLowerCase())) {
+      if (isSensitiveKey(key)) {
         result[key] = '***';
       } else {
         result[key] = redactValue(val);
@@ -75,11 +103,42 @@ export function redactValue<T>(value: T): T {
   return value;
 }
 
+/**
+ * Redact values while also removing exact runtime-only secrets that may have
+ * been echoed by an untrusted Controller or Adapter under an otherwise
+ * innocuous field name.
+ */
+export function redactValueWithSecrets<T>(value: T, secrets: readonly string[]): T {
+  const usableSecrets = secrets.filter((secret) => secret.length > 0);
+  const removeExactSecrets = (current: unknown): unknown => {
+    if (typeof current === 'string') {
+      let result = current;
+      for (const secret of usableSecrets) {
+        result = result.split(secret).join('***');
+      }
+      return result;
+    }
+    if (Array.isArray(current)) return current.map(removeExactSecrets);
+    if (current !== null && typeof current === 'object') {
+      return Object.fromEntries(
+        Object.entries(current as Record<string, unknown>)
+          .map(([key, entry]) => [key, removeExactSecrets(entry)]),
+      );
+    }
+    return current;
+  };
+  return redactValue(removeExactSecrets(value)) as T;
+}
+
 /** Configuration paths whose values must never be returned in a diff. */
 export function isSensitiveConfigPath(path: string): boolean {
   const segments = path.toLowerCase().split(/[.\[\]]+/).filter(Boolean);
-  if (segments.some((segment) => SENSITIVE_KEYS.has(segment))) return true;
+  if (segments.some((segment) => isSensitiveKey(segment))) return true;
   return segments.includes('proxy-providers') || segments.includes('rule-providers');
+}
+
+function isSensitiveKey(key: string): boolean {
+  return SENSITIVE_KEYS.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
 }
 
 /**

@@ -54,7 +54,7 @@
 |---|---|---|---|
 | 1.5.1 | 新鲜构建 | `npm pack` 通过 `prepack` 重新构建 `dist/`，不能打包陈旧产物 | ☐ |
 | 1.5.2 | 生命周期 CLI | `clash-control-adapter install/upgrade/verify/uninstall --help` 均可从打包产物运行 | ☐ |
-| 1.5.3 | 包内容 | README、安装说明、发行清单、ROADMAP、schema 与所有 CLI 依赖脚本均在 tarball 中 | ☐ |
+| 1.5.3 | 包内容 | README、安装说明、`adapter-manifest.json`、ROADMAP、schema 与所有 CLI 依赖脚本均在 tarball 中；本维护者检查表不进入 npm 包 | ☐ |
 | 1.5.4 | 隐私审计 | tarball 不含真实开发者本机路径、token、Controller secret、临时 journal、备份或 symlink；`/Users/you/...` 等明确占位示例允许保留 | ☐ |
 | 1.5.5 | 运行时 | `package.json` 明确要求 Node.js 20.19.0 或更新版本 | ☐ |
 

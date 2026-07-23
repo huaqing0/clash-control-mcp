@@ -223,6 +223,17 @@ rules:
       expect(result.risk.highRiskChanges).toBe(1);
     });
 
+    it.each(['proxy-providers', 'rule-providers'])('classifies %s merge as high risk', (section) => {
+      const created = createWorkspace();
+      manager.applyChanges(created.workspaceId, [
+        { type: 'merge_section', section, patch: { Example: { type: 'http' } } },
+      ]);
+      const result = validateWorkspace(manager.get(created.workspaceId), {});
+
+      expect(result.risk.level).toBe('high');
+      expect(result.risk.highRiskChanges).toBe(1);
+    });
+
     it('classifies rule_add as low risk', () => {
       const created = createWorkspace();
       manager.applyChanges(created.workspaceId, [

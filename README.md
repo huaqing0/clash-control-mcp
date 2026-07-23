@@ -1,6 +1,8 @@
 # Clash Control MCP
 
-> A MCP Server that lets AI agents safely read, audit, and manage Clash Verge Rev / Mihomo configuration.
+English | [简体中文](README.zh-CN.md)
+
+> An MCP server that lets AI agents safely read, audit, and manage Clash Verge Rev / Mihomo configuration.
 > v1.0.0-rc.1 — authenticated Clash Verge Adapter writes, recovery inspection, and evidence-driven optimization helpers.
 
 ## What This Does
@@ -14,6 +16,36 @@ Clash Control MCP exposes Clash Verge Rev's configuration and Mihomo's runtime s
 - Discover Verge settings and their storage locations
 
 The original v0.1 tools remain read-only. v0.2-A adds two runtime-only operations: allowlisted delay testing and confirmed proxy selection with verification and rollback. It does not modify persistent configuration, DNS, TUN, or system proxy settings.
+
+## Install from npm
+
+Requirements: Node.js 20.19.0 or newer, Clash Verge Rev 2.0.0 or newer, and
+an enabled Mihomo external controller with a non-empty secret.
+
+```bash
+npm install --global clash-control-mcp
+```
+
+Generic MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "clash-control": {
+      "command": "clash-control-mcp",
+      "args": [],
+      "env": {
+        "CLASH_CONTROLLER_URL": "http://127.0.0.1:9097",
+        "CLASH_CONTROLLER_SECRET": "your-secret"
+      }
+    }
+  }
+}
+```
+
+Keep the client configuration private because stdio MCP clients must supply the
+Controller secret to the server process. The server validates the Controller
+URL as an HTTP(S) origin without embedded credentials, path, query, or fragment.
 
 ## Core MCP Setup from Source
 
@@ -58,10 +90,11 @@ npm install
 npm run setup -- --all
 ```
 
-The installer creates timestamped backups beside the Codex and ZCode config
-files and keeps the resulting files at mode `0600`. Because stdio MCP clients
-must pass the controller secret to the server, the secret is stored in the
-client's local configuration; never publish or share those files.
+The installer creates private backups beside the Codex and ZCode config files,
+uses atomic replacement, rejects symlink/hard-link or ownership-unsafe config
+files, and refuses to overwrite an unmanaged `clash-control` entry. Because
+stdio MCP clients must pass the controller secret to the server, the secret is
+stored in the client's local configuration; never publish or share those files.
 
 If auto-detection is unavailable, provide the values only for the setup process:
 
@@ -91,6 +124,9 @@ or silently replace Clash Verge. See [ADAPTER-INSTALLATION.md](ADAPTER-INSTALLAT
 for the dry-run-first workflow, supported global client paths, recovery model,
 and recovery rules. Users of the version-pinned Apple Silicon unsigned patch
 should follow [ADAPTER-PATCH-INSTALLATION.md](ADAPTER-PATCH-INSTALLATION.md).
+Upgrades reuse the exact client set and paths from a `VERIFIED` acceptance
+lineage; legacy Adapter installs without that lineage must restore the official
+App from a trusted backup and perform a fresh install.
 The GPL-3.0 Adapter source is maintained separately at
 [huaqing0/clash-verge-adapter](https://github.com/huaqing0/clash-verge-adapter).
 
@@ -126,7 +162,7 @@ npm start
 node dist/index.js
 ```
 
-Generic MCP client configuration:
+Source-checkout MCP client configuration:
 
 ```json
 {
@@ -263,7 +299,9 @@ per-installation Bearer token. The installer stores that token only in a
 private `0600` credentials file; clients receive
 `CLASH_VERGE_ADAPTER_TOKEN_FILE`, not the token itself. Official Clash Verge
 builds remain supported for read-only and Mihomo runtime tools; Adapter-owned
-writes fail closed.
+writes fail closed. Installation verification first challenges the service with
+an invalid token, then verifies that the listener is the current user's
+`/Applications/Clash Verge.app` executable before sending the real token.
 
 ### v0.5-B Profile Persistent Write Tools (5, capability-gated)
 
@@ -357,23 +395,52 @@ Security model (per Codex v1.1 review P0/P1 rectification):
 
 The four write tools require authenticated Adapter capability `settings.verge-preferences` plus the matching fine-grained write capability. Read-only inspect may fall back to local `verge.yaml`, but never invents confirmation evidence when the real owner bytes are unavailable. macOS/Clash Verge 2.5.1 real-desktop acceptance covered visible Basic/Theme/Layout changes, `NEXT_LAUNCH` start-page behavior, native hotkey registration, 409/429/BUSY faults, same-call rollback, byte-exact restoration, and unchanged Profile/network state. Synthetic accessibility key events are not treated as proof of a physical global-hotkey callback.
 
-## Supported Versions
+## Supported Versions and Platforms
 
-| Component | Verge Rev Version | Status |
-|---|---|---|
-| Core MCP controller/read/runtime tools | 2.5.1 | tested |
-| Core MCP controller/read/runtime tools | 2.0.0+ | compatible (not fully tested) |
-| Companion Adapter App | 2.5.1 | only currently accepted upstream version |
-| Any component | < 2.0.0 | unsupported |
+| Component | Platform | Verge Rev Version | Status |
+|---|---|---|---|
+| Core MCP controller/read/runtime tools | macOS; other Node.js platforms may use Controller-only features | 2.5.1 | tested |
+| Core MCP controller/read/runtime tools | same as above | 2.0.0+ | compatible, not fully tested |
+| Companion Adapter App and lifecycle installer | macOS | 2.5.1 | only currently accepted upstream version |
+| Unsigned patch package | macOS Apple Silicon (`arm64`) | 2.5.1 | QA/community distribution only; not notarized |
+| Any component | any | < 2.0.0 | unsupported |
 
 ## Security
 
 - Controller credentials are read from the selected client's private managed
   config or process environment; Adapter tokens are read from the private
   credentials file referenced by `CLASH_VERGE_ADAPTER_TOKEN_FILE`
-- All outputs are redacted (tokens, passwords, subscription URLs)
-- No arbitrary shell, file, HTTP, or API access
+- MCP outputs pass through common secret redaction plus tool-specific filtering;
+  runtime Controller/Adapter secrets are also removed if a peer echoes them
+- No user-controlled arbitrary shell command, filesystem path, URL request, or
+  API endpoint passthrough; all exposed operations use fixed or allowlisted
+  routes, paths, commands, and probe targets
 - See [SECURITY.md](SECURITY.md) for details
+
+## FAQ
+
+**Where is the Controller secret stored?** In the selected MCP client's private
+environment configuration. The Adapter token is stored separately in an
+owner-only `0600` credentials file and clients receive only its path.
+
+**Why are Adapter write tools blocked?** Official Clash Verge builds do not
+contain the authenticated Adapter. Read-only and supported Mihomo runtime tools
+continue to work; Adapter-owned writes fail closed.
+
+**What do `PENDING_RESTART` and `RECOVERY_REQUIRED` mean?** `PENDING_RESTART`
+requires restarting Clash Verge and the MCP client, then running Adapter
+verification. `RECOVERY_REQUIRED` means automated recovery could not be proven;
+stop further writes and follow the recovery section in
+[ADAPTER-INSTALLATION.md](ADAPTER-INSTALLATION.md#12-故障与恢复).
+
+**How do I remove the Adapter patch?** Exit Clash Verge and run
+`clash-control-adapter patch-uninstall`. The uninstaller restores only the
+hash-verified official App backup recorded by the installation transaction.
+
+**Why does setup reject my existing client config?** The installer will not
+follow symlinks, accept unsafe permissions, or overwrite an entry it cannot
+prove it owns. Correct the reported permission/ownership issue or configure the
+MCP entry manually.
 
 ## Roadmap
 

@@ -1,7 +1,7 @@
 {
   "name": "clash-control-mcp",
   "version": "1.0.0-rc.1",
-  "description": "MCP Server for AI-safe Clash Verge Rev / Mihomo configuration management and network optimization",
+  "description": "Secure, transaction-aware MCP server for Clash Verge Rev / Mihomo | 安全事务化 Clash 控制服务",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -41,20 +41,22 @@
     "adapter-credentials.schema.json",
     "ADAPTER-INSTALLATION.md",
     "ADAPTER-PATCH-INSTALLATION.md",
-    "ADAPTER-RELEASE-CHECKLIST.md",
     "README.md",
+    "README.zh-CN.md",
     "ROADMAP.md",
     "SECURITY.md",
     ".env.example"
   ],
   "scripts": {
+    "clean": "node scripts/clean.mjs",
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --skipLibCheck scripts/smoke-test-controller.ts scripts/generate-artifacts.ts",
+    "check:format": "node scripts/check-format.mjs",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "setup": "npm run setup:core-legacy --",
     "setup:core-legacy": "npm run build && node scripts/configure-clients.mjs",
-    "prepack": "npm run build",
+    "prepack": "npm run clean && npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke-test": "tsx scripts/smoke-test-controller.ts",
@@ -64,6 +66,9 @@
     "@modelcontextprotocol/sdk": "^1.0.4",
     "yaml": "^2.3.4",
     "zod": "^3.22.4"
+  },
+  "overrides": {
+    "@hono/node-server": "^2.0.5"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",

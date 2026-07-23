@@ -6,6 +6,7 @@
  */
 
 import { resolveAdapterConfig } from './adapter-credentials.js';
+import { parseBoundedIntegerEnv } from './env-config.js';
 
 export interface ClashControlConfig {
   controllerUrl: string;
@@ -43,7 +44,9 @@ const DEFAULT_CONFIG = {
  * 或默认路径），回退到环境变量 CLASH_VERGE_ADAPTER_TOKEN。
  */
 export function loadConfig(): ClashControlConfig {
-  const controllerUrl = process.env.CLASH_CONTROLLER_URL ?? DEFAULT_CONFIG.controllerUrl;
+  const controllerUrl = validateControllerUrl(
+    process.env.CLASH_CONTROLLER_URL ?? DEFAULT_CONFIG.controllerUrl,
+  );
   const controllerSecret = process.env.CLASH_CONTROLLER_SECRET;
 
   if (!controllerSecret) {
@@ -54,9 +57,13 @@ export function loadConfig(): ClashControlConfig {
   }
 
   const controllerSocket = process.env.CLASH_CONTROLLER_SOCKET;
-  const requestTimeoutMs = process.env.CLASH_REQUEST_TIMEOUT_MS
-    ? parseInt(process.env.CLASH_REQUEST_TIMEOUT_MS, 10)
-    : DEFAULT_CONFIG.requestTimeoutMs;
+  const requestTimeoutMs = parseBoundedIntegerEnv(
+    'CLASH_REQUEST_TIMEOUT_MS',
+    process.env.CLASH_REQUEST_TIMEOUT_MS,
+    DEFAULT_CONFIG.requestTimeoutMs,
+    100,
+    300_000,
+  );
 
   // v0.5-D.2: Adapter 配置优先凭据文件，回退环境变量
   const adapterConfig = resolveAdapterConfig();
@@ -69,4 +76,24 @@ export function loadConfig(): ClashControlConfig {
     vergeAdapter: adapterConfig ?? undefined,
     payload: DEFAULT_CONFIG.payload,
   };
+}
+
+function validateControllerUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('CLASH_CONTROLLER_URL must be a valid HTTP or HTTPS URL');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)
+    || url.username !== ''
+    || url.password !== ''
+    || url.search !== ''
+    || url.hash !== ''
+    || (url.pathname !== '' && url.pathname !== '/')) {
+    throw new Error(
+      'CLASH_CONTROLLER_URL must be an HTTP or HTTPS origin without credentials, path, query, or fragment',
+    );
+  }
+  return url.toString().replace(/\/$/, '');
 }

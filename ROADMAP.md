@@ -1,8 +1,8 @@
 # Roadmap
 
-The authoritative design and acceptance requirements live in
-`Clash-Control-MCP-v2.3.1-Final-Implementation-Baseline-for-ZCode.md` on the
-maintainer machine. This file is the public release-state summary.
+The repository's `README.md`, `SECURITY.md`, `DESIGN.md`, versioned schemas, and
+automated tests are the public design and acceptance sources. This file
+summarizes release state and remaining work.
 
 ## v0.1 — Environment detection and read-only audit ✅
 

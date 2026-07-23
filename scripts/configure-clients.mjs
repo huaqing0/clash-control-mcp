@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 
-import { readFile, writeFile, copyFile, chmod, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import {
+  assertClientConfigUnchanged,
+  readClientConfigStrict,
+  writeTextAtomic,
+} from './adapter-install-lib.mjs';
 
 const home = homedir();
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,12 +44,36 @@ function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
-async function backup(path) {
-  if (!existsSync(path)) return null;
-  const backupPath = `${path}.clash-control-mcp.${timestamp()}.bak`;
-  await copyFile(path, backupPath);
-  await chmod(backupPath, 0o600);
+async function backup(path, snapshot) {
+  if (!snapshot.exists) return null;
+  const backupPath = `${path}.clash-control-mcp.${timestamp()}.${randomUUID()}.bak`;
+  await writeTextAtomic(backupPath, snapshot.content, 0o600);
   return backupPath;
+}
+
+function normalizeControllerUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    throw new Error('Controller URL must be a valid HTTP or HTTPS origin');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)
+    || url.username !== ''
+    || url.password !== ''
+    || url.search !== ''
+    || url.hash !== ''
+    || (url.pathname !== '' && url.pathname !== '/')) {
+    throw new Error(
+      'Controller URL must not contain credentials, a path, query parameters, or a fragment',
+    );
+  }
+  return url.toString().replace(/\/$/, '');
+}
+
+function displaySource(source) {
+  if (source === 'environment variables') return source;
+  return source.startsWith(`${home}/`) ? `~${source.slice(home.length)}` : 'Clash Verge configuration file';
 }
 
 async function discoverController() {
@@ -60,16 +90,18 @@ async function discoverController() {
     const controller = process.env.CLASH_CONTROLLER_URL || parsed['external-controller'];
     const secret = process.env.CLASH_CONTROLLER_SECRET || parsed.secret;
     if (controller && secret) {
-      const controllerUrl = /^https?:\/\//.test(String(controller))
-        ? String(controller)
-        : `http://${String(controller)}`;
+      const controllerUrl = normalizeControllerUrl(
+        /^https?:\/\//.test(String(controller))
+          ? String(controller)
+          : `http://${String(controller)}`,
+      );
       return { controllerUrl, secret: String(secret), source: path };
     }
   }
 
   if (process.env.CLASH_CONTROLLER_URL && process.env.CLASH_CONTROLLER_SECRET) {
     return {
-      controllerUrl: process.env.CLASH_CONTROLLER_URL,
+      controllerUrl: normalizeControllerUrl(process.env.CLASH_CONTROLLER_URL),
       secret: process.env.CLASH_CONTROLLER_SECRET,
       source: 'environment variables',
     };
@@ -80,17 +112,110 @@ async function discoverController() {
   );
 }
 
-function removeCodexBlock(text) {
-  const escapedStart = markerStart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const escapedEnd = markerEnd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(`\\n?${escapedStart}[\\s\\S]*?${escapedEnd}\\n?`, 'g'), '\n').trimEnd();
+function getCodexManagedBlock(text) {
+  const starts = text.split(markerStart).length - 1;
+  const ends = text.split(markerEnd).length - 1;
+  if (starts === 0 && ends === 0) return null;
+  if (starts !== 1 || ends !== 1) {
+    throw new Error('Codex managed block markers are malformed or duplicated');
+  }
+  const start = text.indexOf(markerStart);
+  const end = text.indexOf(markerEnd, start);
+  if (end < start) throw new Error('Codex managed block markers are out of order');
+  return {
+    start,
+    end: end + markerEnd.length,
+    text: text.slice(start, end + markerEnd.length),
+  };
+}
+
+function parseTomlString(line, key) {
+  const prefix = `${key} = `;
+  if (!line.startsWith(prefix)) return null;
+  try {
+    const value = JSON.parse(line.slice(prefix.length));
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function isOwnedCodexBlock(block) {
+  const lines = block.split('\n');
+  const fixed = [
+    markerStart,
+    '[mcp_servers.clash-control]',
+    `command = ${tomlString(process.execPath)}`,
+    `args = [${tomlString(serverEntry)}]`,
+    'startup_timeout_sec = 30',
+    '',
+    '[mcp_servers.clash-control.env]',
+  ];
+  if (fixed.some((line, index) => lines[index] !== line)) return false;
+  let cursor = fixed.length;
+  if (parseTomlString(lines[cursor++] ?? '', 'CLASH_CONTROLLER_URL') === null) return false;
+  if (parseTomlString(lines[cursor++] ?? '', 'CLASH_CONTROLLER_SECRET') === null) return false;
+  if (lines[cursor]?.startsWith('CLASH_CONTROLLER_SOCKET = ')) {
+    if (parseTomlString(lines[cursor++] ?? '', 'CLASH_CONTROLLER_SOCKET') === null) return false;
+  }
+  return lines[cursor++] === markerEnd && cursor === lines.length;
+}
+
+function removeCodexBlock(text, managedBlock) {
+  return `${text.slice(0, managedBlock.start)}${text.slice(managedBlock.end)}`
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd();
+}
+
+function hasUnmanagedCodexServer(text) {
+  return /^\s*\[\s*mcp_servers\s*\.\s*(?:"clash-control"|'clash-control'|clash-control)(?:\s*\.[^\]]+)?\s*\]\s*(?:#.*)?$/m.test(text)
+    || /^\s*mcp_servers\s*\.\s*(?:"clash-control"|'clash-control'|clash-control)\s*(?:\.|=)/m.test(text);
+}
+
+function parseJsonObject(text, label) {
+  const parsed = JSON.parse(text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} must contain a JSON object`);
+  }
+  return parsed;
+}
+
+function isOwnedJsonServer(server) {
+  if (!server || typeof server !== 'object' || Array.isArray(server)) return false;
+  if (Object.keys(server).sort().join('\0') !== ['args', 'command', 'env'].join('\0')) return false;
+  if (server.command !== process.execPath
+    || !Array.isArray(server.args)
+    || server.args.length !== 1
+    || server.args[0] !== serverEntry) return false;
+  const env = server.env;
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return false;
+  const allowedKeys = new Set([
+    'CLASH_CONTROLLER_URL',
+    'CLASH_CONTROLLER_SECRET',
+    'CLASH_CONTROLLER_SOCKET',
+  ]);
+  if (Object.keys(env).some((key) => !allowedKeys.has(key))) return false;
+  return typeof env.CLASH_CONTROLLER_URL === 'string'
+    && typeof env.CLASH_CONTROLLER_SECRET === 'string'
+    && (!Object.prototype.hasOwnProperty.call(env, 'CLASH_CONTROLLER_SOCKET')
+      || typeof env.CLASH_CONTROLLER_SOCKET === 'string');
 }
 
 async function configureCodex(controller, uninstall) {
-  await mkdir(dirname(codexConfig), { recursive: true });
-  const existing = existsSync(codexConfig) ? await readFile(codexConfig, 'utf8') : '';
-  const cleaned = removeCodexBlock(existing);
-  await backup(codexConfig);
+  const snapshot = await readClientConfigStrict(codexConfig, { allowMissing: true });
+  const existing = snapshot.content;
+  const managedBlock = getCodexManagedBlock(existing);
+  if (managedBlock && !isOwnedCodexBlock(managedBlock.text)) {
+    throw new Error('existing Codex managed block is no longer owned by this installer');
+  }
+  const cleaned = managedBlock ? removeCodexBlock(existing, managedBlock) : existing.trimEnd();
+  if (hasUnmanagedCodexServer(cleaned)) {
+    throw new Error('unmanaged Codex MCP table already uses server key "clash-control"');
+  }
+  if (uninstall && !managedBlock) {
+    console.log(`Codex managed block not found: ${codexConfig}`);
+    return;
+  }
 
   let next = cleaned;
   if (!uninstall) {
@@ -109,19 +234,31 @@ ${markerEnd}`;
     next += '\n';
   }
 
-  await writeFile(codexConfig, next, { mode: 0o600 });
-  await chmod(codexConfig, 0o600);
+  await backup(codexConfig, snapshot);
+  await assertClientConfigUnchanged(codexConfig, snapshot);
+  await writeTextAtomic(codexConfig, next, 0o600);
   console.log(`${uninstall ? 'Removed from' : 'Configured'} Codex: ${codexConfig}`);
 }
 
 async function configureZcode(controller, uninstall) {
-  await mkdir(dirname(zcodeConfig), { recursive: true });
-  const data = existsSync(zcodeConfig)
-    ? JSON.parse(await readFile(zcodeConfig, 'utf8'))
-    : {};
+  const snapshot = await readClientConfigStrict(zcodeConfig, { allowMissing: true });
+  const data = snapshot.exists ? parseJsonObject(snapshot.content, 'ZCode config') : {};
   data.mcp ??= {};
+  if (!data.mcp || typeof data.mcp !== 'object' || Array.isArray(data.mcp)) {
+    throw new Error('ZCode config field "mcp" must be an object');
+  }
   data.mcp.servers ??= {};
-  await backup(zcodeConfig);
+  if (!data.mcp.servers || typeof data.mcp.servers !== 'object' || Array.isArray(data.mcp.servers)) {
+    throw new Error('ZCode config field "mcp.servers" must be an object');
+  }
+  const previous = data.mcp.servers['clash-control'];
+  if (previous && !isOwnedJsonServer(previous)) {
+    throw new Error('unmanaged ZCode MCP server already uses key "clash-control"');
+  }
+  if (uninstall && !previous) {
+    console.log(`ZCode server "clash-control" not found: ${zcodeConfig}`);
+    return;
+  }
 
   if (uninstall) {
     delete data.mcp.servers['clash-control'];
@@ -136,18 +273,27 @@ async function configureZcode(controller, uninstall) {
     };
   }
 
-  await writeFile(zcodeConfig, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  await chmod(zcodeConfig, 0o600);
+  await backup(zcodeConfig, snapshot);
+  await assertClientConfigUnchanged(zcodeConfig, snapshot);
+  await writeTextAtomic(zcodeConfig, `${JSON.stringify(data, null, 2)}\n`, 0o600);
   console.log(`${uninstall ? 'Removed from' : 'Configured'} ZCode: ${zcodeConfig}`);
 }
 
 async function configureTraeProject(controller, uninstall) {
-  await mkdir(dirname(traeConfig), { recursive: true });
-  const data = existsSync(traeConfig)
-    ? JSON.parse(await readFile(traeConfig, 'utf8'))
-    : {};
+  const snapshot = await readClientConfigStrict(traeConfig, { allowMissing: true });
+  const data = snapshot.exists ? parseJsonObject(snapshot.content, 'TRAE project config') : {};
   data.mcpServers ??= {};
-  await backup(traeConfig);
+  if (!data.mcpServers || typeof data.mcpServers !== 'object' || Array.isArray(data.mcpServers)) {
+    throw new Error('TRAE project config field "mcpServers" must be an object');
+  }
+  const previous = data.mcpServers['clash-control'];
+  if (previous && !isOwnedJsonServer(previous)) {
+    throw new Error('unmanaged TRAE project MCP server already uses key "clash-control"');
+  }
+  if (uninstall && !previous) {
+    console.log(`TRAE project server "clash-control" not found: ${traeConfig}`);
+    return;
+  }
 
   if (uninstall) {
     delete data.mcpServers['clash-control'];
@@ -162,13 +308,28 @@ async function configureTraeProject(controller, uninstall) {
     };
   }
 
-  await writeFile(traeConfig, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  await chmod(traeConfig, 0o600);
+  await backup(traeConfig, snapshot);
+  await assertClientConfigUnchanged(traeConfig, snapshot);
+  await writeTextAtomic(traeConfig, `${JSON.stringify(data, null, 2)}\n`, 0o600);
   console.log(`${uninstall ? 'Removed from' : 'Configured'} TRAE project MCP: ${traeConfig}`);
 }
 
 async function main() {
-  const args = new Set(process.argv.slice(2));
+  const rawArgs = process.argv.slice(2);
+  const allowedArgs = new Set([
+    '--all',
+    '--codex',
+    '--zcode',
+    '--trae-project',
+    '--uninstall',
+    '--help',
+    '-h',
+  ]);
+  const unknownArgs = rawArgs.filter((arg) => !allowedArgs.has(arg));
+  if (unknownArgs.length > 0) {
+    throw new Error(`Unknown option(s): ${unknownArgs.join(', ')}`);
+  }
+  const args = new Set(rawArgs);
   if (args.has('--help') || args.has('-h')) {
     usage();
     return;
@@ -198,14 +359,24 @@ async function main() {
     );
   }
   const controller = uninstall ? null : await discoverController();
-  if (controller) console.log(`Detected Clash Verge configuration: ${controller.source}`);
+  if (controller) console.log(`Detected Clash Verge configuration: ${displaySource(controller.source)}`);
   if (targets.codex) await configureCodex(controller, uninstall);
   if (targets.zcode) await configureZcode(controller, uninstall);
   if (targets.traeProject) await configureTraeProject(controller, uninstall);
   console.log(uninstall ? 'Uninstall complete.' : 'Setup complete. Restart the client before testing.');
 }
 
-main().catch((error) => {
-  console.error(`Setup failed: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-});
+export {
+  getCodexManagedBlock,
+  hasUnmanagedCodexServer,
+  isOwnedCodexBlock,
+  isOwnedJsonServer,
+  normalizeControllerUrl,
+};
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(`Setup failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}

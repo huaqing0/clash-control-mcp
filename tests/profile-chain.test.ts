@@ -220,12 +220,12 @@ describe('inspectChain', () => {
     const result = inspectChain(remoteDetection);
     expect(result.hasSubscription).toBe(true);
     const json = JSON.stringify(result);
-    // Full URL path and query must be redacted (only scheme+host visible)
+    // Subscription URLs are private configuration and must be hidden in full.
     expect(json).not.toContain('sensitive');
     expect(json).not.toContain('abcdef0123456789');
     expect(json).not.toContain('token=');
-    // Host is retained for identification
-    expect(json).toContain('example.invalid');
+    expect(json).not.toContain('example.invalid');
+    expect(result.subscriptionUrl).toBe('***');
   });
 
   it('returns empty result when Verge not detected', () => {

@@ -9,6 +9,17 @@ on:
       - "scripts/**"
       - "tests/**"
       - "fixtures/**"
+      - "adapter-manifest.json"
+      - "adapter-credentials.schema.json"
+      - ".env.example"
+      - ".gitignore"
+      - "README.md"
+      - "README.zh-CN.md"
+      - "SECURITY.md"
+      - "ROADMAP.md"
+      - "ADAPTER-INSTALLATION.md"
+      - "ADAPTER-PATCH-INSTALLATION.md"
+      - "LICENSE"
       - "package.json"
       - "package-lock.json"
       - "tsconfig.json"
@@ -22,6 +33,17 @@ on:
       - "scripts/**"
       - "tests/**"
       - "fixtures/**"
+      - "adapter-manifest.json"
+      - "adapter-credentials.schema.json"
+      - ".env.example"
+      - ".gitignore"
+      - "README.md"
+      - "README.zh-CN.md"
+      - "SECURITY.md"
+      - "ROADMAP.md"
+      - "ADAPTER-INSTALLATION.md"
+      - "ADAPTER-PATCH-INSTALLATION.md"
+      - "LICENSE"
       - "package.json"
       - "package-lock.json"
       - "tsconfig.json"
@@ -47,6 +69,7 @@ jobs:
           node-version: 20.19.0
           cache: npm
       - run: npm ci
+      - run: npm run check:format
       - run: npm run typecheck
       - run: npm run build
       - run: npm test -- --no-file-parallelism
