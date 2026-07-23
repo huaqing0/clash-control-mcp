@@ -301,6 +301,7 @@ describe('adapter-credentials', () => {
       delete process.env.CLASH_VERGE_ADAPTER_TOKEN;
       delete process.env.CLASH_VERGE_ADAPTER_URL;
       delete process.env.CLASH_VERGE_ADAPTER_TOKEN_FILE;
+      delete process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS;
     });
 
     it('returns null when no credentials file and no env var', () => {
@@ -321,6 +322,19 @@ describe('adapter-credentials', () => {
       expect(result).not.toBeNull();
       expect(result!.token).toBe(VALID_TOKEN);
       expect(result!.url).toBe(VALID_ENDPOINT);
+    });
+
+    it('strictly parses the Adapter timeout', () => {
+      process.env.CLASH_VERGE_ADAPTER_TOKEN = VALID_TOKEN;
+      process.env.CLASH_VERGE_ADAPTER_URL = VALID_ENDPOINT;
+      process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS = '45000';
+      expect(resolveAdapterConfig()!.timeoutMs).toBe(45_000);
+
+      process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS = '45seconds';
+      expect(() => resolveAdapterConfig()).toThrow(/CLASH_VERGE_ADAPTER_TIMEOUT_MS/);
+
+      process.env.CLASH_VERGE_ADAPTER_TIMEOUT_MS = '999999';
+      expect(() => resolveAdapterConfig()).toThrow(/CLASH_VERGE_ADAPTER_TIMEOUT_MS/);
     });
 
     // === P1-1: fail-closed 新增测试 ===

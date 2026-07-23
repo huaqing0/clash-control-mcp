@@ -1,4 +1,6 @@
 import { ClashControlMcpError, ErrorCode } from './errors.js';
+import { readResponseTextLimited } from './http-response.js';
+import { redactValueWithSecrets } from './redaction.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
@@ -790,13 +792,29 @@ export class VergeAdapterClient {
         body,
         signal: controller.signal,
       });
-      const text = await response.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
-        throw new Error('Adapter response exceeds 2 MiB limit');
+      let text: string;
+      try {
+        text = await readResponseTextLimited(
+          response,
+          MAX_RESPONSE_BYTES,
+          'Adapter response',
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('exceeds')) {
+          throw new ClashControlMcpError(
+            ErrorCode.PAYLOAD_LIMIT_EXCEEDED,
+            'Clash Verge Adapter response exceeds the 2 MiB limit',
+            true,
+          );
+        }
+        throw error;
       }
       let parsed: unknown = {};
       try {
-        parsed = text ? JSON.parse(text) : {};
+        parsed = redactValueWithSecrets(
+          text ? JSON.parse(text) : {},
+          [this.config.token],
+        );
       } catch {
         throw new Error('Adapter returned invalid JSON');
       }

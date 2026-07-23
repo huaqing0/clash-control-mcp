@@ -76,6 +76,8 @@ const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 /** 支持的 Clash Verge 版本矩阵 */
 const SUPPORTED_VERGE_VERSIONS = ['2.5.1'];
 const MAX_CLIENT_CONFIG_BYTES = 8 * 1024 * 1024;
+const MAX_ADAPTER_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_CONTROLLER_RESPONSE_BYTES = 16 * 1024 * 1024;
 const OPTIONAL_MCP_TIMEOUT_ENV_KEYS = ['START_MCP_TIMEOUT_MS', 'RUN_MCP_TIMEOUT_MS'];
 
 // ============================================================================
@@ -482,6 +484,71 @@ export async function launchClashVergeAndWait(appPath = '/Applications/Clash Ver
   return { running: true };
 }
 
+export async function fetchTextBounded(
+  url,
+  init = {},
+  timeoutMs = 5_000,
+  maxBytes = MAX_ADAPTER_RESPONSE_BYTES,
+  label = 'HTTP response',
+) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...init, signal: abort.signal });
+    const contentLength = response.headers.get('content-length');
+    if (contentLength !== null) {
+      const declaredBytes = Number(contentLength);
+      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`${label} exceeds ${maxBytes} bytes`);
+      }
+    }
+
+    if (!response.body) {
+      return { ok: response.ok, status: response.status, headers: response.headers, text: '' };
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`${label} exceeds ${maxBytes} bytes`);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      headers: response.headers,
+      text: Buffer.concat(chunks, totalBytes).toString('utf8'),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseBoundedJson(result, label) {
+  if (!result.text) {
+    throw new Error(`${label} returned an empty response`);
+  }
+  try {
+    return JSON.parse(result.text);
+  } catch {
+    throw new Error(`${label} returned invalid JSON`);
+  }
+}
+
 /** Non-mutating Mihomo Controller check used after restoring the original App. */
 export async function verifyControllerReadOnly(controller, timeoutMs = 5_000) {
   const base = new URL(controller.controllerUrl);
@@ -491,17 +558,19 @@ export async function verifyControllerReadOnly(controller, timeoutMs = 5_000) {
   }
   const headers = { Authorization: `Bearer ${controller.controllerSecret}` };
   for (const pathname of ['/version', '/proxies']) {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
     try {
-      const response = await fetch(new URL(pathname, base), { headers, signal: abort.signal });
+      const response = await fetchTextBounded(
+        new URL(pathname, base),
+        { headers },
+        timeoutMs,
+        MAX_CONTROLLER_RESPONSE_BYTES,
+        'Controller response',
+      );
       if (!response.ok) return false;
-      const body = await response.json();
+      const body = parseBoundedJson(response, 'Controller');
       if (!body || typeof body !== 'object') return false;
     } catch {
       return false;
-    } finally {
-      clearTimeout(timer);
     }
   }
   return true;
@@ -518,16 +587,16 @@ export async function verifyControllerNetworkReadOnly(controller, timeoutMs = 8_
     throw new Error('Controller network verification requires an HTTP loopback URL');
   }
   const headers = { Authorization: `Bearer ${controller.controllerSecret}` };
-  const request = async (url) => {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
-    try { return await fetch(url, { headers, signal: abort.signal }); }
-    finally { clearTimeout(timer); }
-  };
   try {
-    const proxiesResponse = await request(new URL('/proxies', base));
+    const proxiesResponse = await fetchTextBounded(
+      new URL('/proxies', base),
+      { headers },
+      timeoutMs,
+      MAX_CONTROLLER_RESPONSE_BYTES,
+      'Controller response',
+    );
     if (!proxiesResponse.ok) return false;
-    const proxiesBody = await proxiesResponse.json();
+    const proxiesBody = parseBoundedJson(proxiesResponse, 'Controller');
     const proxies = proxiesBody?.proxies;
     if (!proxies || typeof proxies !== 'object' || Array.isArray(proxies)) return false;
     const entries = Object.entries(proxies);
@@ -539,9 +608,15 @@ export async function verifyControllerNetworkReadOnly(controller, timeoutMs = 8_
     const delayUrl = new URL(`/proxies/${encodeURIComponent(name)}/delay`, base);
     delayUrl.searchParams.set('timeout', String(timeoutMs));
     delayUrl.searchParams.set('url', 'https://www.gstatic.com/generate_204');
-    const delayResponse = await request(delayUrl);
+    const delayResponse = await fetchTextBounded(
+      delayUrl,
+      { headers },
+      timeoutMs,
+      MAX_CONTROLLER_RESPONSE_BYTES,
+      'Controller response',
+    );
     if (!delayResponse.ok) return false;
-    const delayBody = await delayResponse.json();
+    const delayBody = parseBoundedJson(delayResponse, 'Controller');
     return Number.isFinite(delayBody?.delay) && delayBody.delay >= 0;
   } catch {
     return false;
@@ -954,6 +1029,40 @@ export function getClientConfigPaths(selectedClients = ['codex', 'zcode', 'trae'
 }
 
 /**
+ * Preserve the exact client set recorded by the verified install lineage.
+ * Omitting --clients reuses the recorded set; an explicit set must match it.
+ * Client additions/removals require a separately journaled lifecycle flow.
+ */
+export function resolveManagedClientSelection(requestedClients, clientsExplicit, recordedClients) {
+  const allowed = new Set(['codex', 'zcode', 'trae']);
+  const normalize = (value, label) => {
+    if (!Array.isArray(value) || value.length === 0) {
+      throw new Error(`${label} client set is missing or empty`);
+    }
+    const normalized = value.map((client) => String(client).trim().toLowerCase());
+    if (normalized.some((client) => !allowed.has(client))) {
+      throw new Error(`${label} client set contains an unknown client`);
+    }
+    if (new Set(normalized).size !== normalized.length) {
+      throw new Error(`${label} client set contains duplicates`);
+    }
+    return normalized;
+  };
+
+  const recorded = normalize(recordedClients, 'recorded');
+  if (!clientsExplicit) return recorded;
+
+  const requested = normalize(requestedClients, 'requested');
+  const left = [...requested].sort();
+  const right = [...recorded].sort();
+  if (left.length !== right.length
+    || left.some((client, index) => client !== right[index])) {
+    throw new Error('--clients must exactly match the clients recorded by the install manifest');
+  }
+  return recorded;
+}
+
+/**
  * 探测 TRAE 全局配置路径
  * 优先级：
  *   1. ~/.trae/mcp.json
@@ -1272,6 +1381,22 @@ function buildServerObject(controller, tokenFilePath, previousServer = null) {
 
 // --- 客户端配置写入 ---
 
+function configuredClientPath(clientName, options = {}) {
+  if (options.configPath === undefined) {
+    return getClientConfigPaths([clientName])[clientName];
+  }
+  if (typeof options.configPath !== 'string'
+    || !isAbsolute(options.configPath)
+    || resolve(options.configPath) !== options.configPath) {
+    throw new Error(`${clientName} configPath must be a canonical absolute path`);
+  }
+  if (clientName !== 'trae'
+    && options.configPath !== getClientConfigPaths([clientName])[clientName]) {
+    throw new Error(`${clientName} configPath does not match the managed client path`);
+  }
+  return options.configPath;
+}
+
 export async function readClientConfigStrict(path, options = {}) {
   const allowMissing = options.allowMissing ?? false;
   const parentExists = await assertClientConfigParentSafe(path);
@@ -1327,7 +1452,7 @@ export async function readClientConfigStrict(path, options = {}) {
   }
 }
 
-async function assertClientConfigUnchanged(path, expected) {
+export async function assertClientConfigUnchanged(path, expected) {
   const current = await readClientConfigStrict(path, { allowMissing: true });
   if (current.exists !== expected.exists) {
     throw new Error(`client config changed during operation: ${path}`);
@@ -1339,6 +1464,63 @@ async function assertClientConfigUnchanged(path, expected) {
     || current.identity.hash !== expected.identity.hash) {
     throw new Error(`client config changed during operation: ${path}`);
   }
+}
+
+/**
+ * Restore a client config only while it is still either the exact content
+ * installed by this operation or already back at its recorded original state.
+ */
+export async function restoreClientConfigBackup({
+  configPath,
+  backupPath,
+  existedBefore,
+  installedHash,
+  originalHash,
+}) {
+  if (typeof configPath !== 'string'
+    || typeof installedHash !== 'string'
+    || !/^[a-f0-9]{64}$/.test(installedHash)) {
+    throw new Error('client rollback metadata is invalid');
+  }
+
+  const current = await readClientConfigStrict(configPath, { allowMissing: true });
+  if (existedBefore) {
+    if (typeof backupPath !== 'string'
+      || typeof originalHash !== 'string'
+      || !/^[a-f0-9]{64}$/.test(originalHash)) {
+      throw new Error(`client rollback backup metadata is invalid: ${configPath}`);
+    }
+    if (current.exists && current.identity.hash === originalHash) {
+      return { status: 'ALREADY_RESTORED', configPath };
+    }
+    if (!current.exists || current.identity.hash !== installedHash) {
+      throw new Error(`client config changed after installation: ${configPath}`);
+    }
+    const backup = await readClientConfigStrict(backupPath);
+    if (backup.identity.hash !== originalHash) {
+      throw new Error(`client rollback backup changed during operation: ${backupPath}`);
+    }
+    await writeTextAtomic(configPath, backup.content);
+    const restored = await readClientConfigStrict(configPath);
+    if (restored.identity.hash !== originalHash) {
+      throw new Error(`client config restore verification failed: ${configPath}`);
+    }
+    return { status: 'RESTORED', configPath };
+  }
+
+  if (backupPath !== null || originalHash !== null) {
+    throw new Error(`new client config has unexpected rollback backup metadata: ${configPath}`);
+  }
+  if (!current.exists) return { status: 'ALREADY_REMOVED', configPath };
+  if (current.identity.hash !== installedHash) {
+    throw new Error(`client config changed after installation: ${configPath}`);
+  }
+  await unlink(configPath);
+  const removed = await readClientConfigStrict(configPath, { allowMissing: true });
+  if (removed.exists) {
+    throw new Error(`client config removal verification failed: ${configPath}`);
+  }
+  return { status: 'REMOVED', configPath };
 }
 
 function assertNoUnmanagedCodexConflict(text) {
@@ -1468,7 +1650,7 @@ async function backupFile(path, snapshot, dryRun) {
  * 不删除其他 MCP Server
  */
 export async function configureCodex(controller, tokenFilePath, dryRun, options = {}) {
-  const codexConfig = getClientConfigPaths(['codex']).codex;
+  const codexConfig = configuredClientPath('codex', options);
   const snapshot = await readClientConfigStrict(codexConfig, { allowMissing: true });
   const existedBefore = snapshot.exists;
   const existing = snapshot.content;
@@ -1485,19 +1667,26 @@ export async function configureCodex(controller, tokenFilePath, dryRun, options 
   const block = buildTOMLBlock(controller, tokenFilePath);
   const next = `${cleaned}${cleaned ? '\n\n' : ''}${block}\n`;
   const installedHash = sha256Text(next);
+  const originalHash = snapshot.exists ? snapshot.identity.hash : null;
 
   if (dryRun) {
     log('DRY-RUN', `would update ${codexConfig}: managed block for "${MCP_SERVER_KEY}" (Controller + TOKEN_FILE)`);
-    return { configPath: codexConfig, backupPath, existedBefore, installedHash };
+    return { configPath: codexConfig, backupPath, existedBefore, installedHash, originalHash };
   }
 
   if (options.beforeWrite) {
-    await options.beforeWrite({ configPath: codexConfig, backupPath, existedBefore, installedHash });
+    await options.beforeWrite({
+      configPath: codexConfig,
+      backupPath,
+      existedBefore,
+      installedHash,
+      originalHash,
+    });
   }
   await assertClientConfigUnchanged(codexConfig, snapshot);
   await writeTextAtomic(codexConfig, next);
   log('OK', `Codex config updated: ${codexConfig}`);
-  return { configPath: codexConfig, backupPath, existedBefore, installedHash };
+  return { configPath: codexConfig, backupPath, existedBefore, installedHash, originalHash };
 }
 
 /**
@@ -1505,7 +1694,7 @@ export async function configureCodex(controller, tokenFilePath, dryRun, options 
  * 不删除其他 MCP Server
  */
 export async function configureZcode(controller, tokenFilePath, dryRun, options = {}) {
-  const zcodeConfig = getClientConfigPaths(['zcode']).zcode;
+  const zcodeConfig = configuredClientPath('zcode', options);
   const snapshot = await readClientConfigStrict(zcodeConfig, { allowMissing: true });
   const existedBefore = snapshot.exists;
   const data = snapshot.exists ? JSON.parse(snapshot.content) : {};
@@ -1527,18 +1716,25 @@ export async function configureZcode(controller, tokenFilePath, dryRun, options 
 
   const next = JSON.stringify(data, null, 2) + '\n';
   const installedHash = sha256Text(next);
+  const originalHash = snapshot.exists ? snapshot.identity.hash : null;
   if (dryRun) {
     log('DRY-RUN', `would update ${zcodeConfig}: server "${MCP_SERVER_KEY}" (Controller + TOKEN_FILE)`);
-    return { configPath: zcodeConfig, backupPath, existedBefore, installedHash };
+    return { configPath: zcodeConfig, backupPath, existedBefore, installedHash, originalHash };
   }
 
   if (options.beforeWrite) {
-    await options.beforeWrite({ configPath: zcodeConfig, backupPath, existedBefore, installedHash });
+    await options.beforeWrite({
+      configPath: zcodeConfig,
+      backupPath,
+      existedBefore,
+      installedHash,
+      originalHash,
+    });
   }
   await assertClientConfigUnchanged(zcodeConfig, snapshot);
   await writeTextAtomic(zcodeConfig, next);
   log('OK', `ZCode config updated: ${zcodeConfig}`);
-  return { configPath: zcodeConfig, backupPath, existedBefore, installedHash };
+  return { configPath: zcodeConfig, backupPath, existedBefore, installedHash, originalHash };
 }
 
 /**
@@ -1546,7 +1742,7 @@ export async function configureZcode(controller, tokenFilePath, dryRun, options 
  * 不写项目内 .trae/mcp.json；使用全局路径探测
  */
 export async function configureTrae(controller, tokenFilePath, dryRun, options = {}) {
-  const traeConfig = getClientConfigPaths(['trae']).trae;
+  const traeConfig = configuredClientPath('trae', options);
   if (!traeConfig) {
     throw new Error('TRAE global config path could not be determined; set TRAE_MCP_CONFIG explicitly');
   }
@@ -1570,18 +1766,25 @@ export async function configureTrae(controller, tokenFilePath, dryRun, options =
 
   const next = JSON.stringify(data, null, 2) + '\n';
   const installedHash = sha256Text(next);
+  const originalHash = snapshot.exists ? snapshot.identity.hash : null;
   if (dryRun) {
     log('DRY-RUN', `would update ${traeConfig}: server "${MCP_SERVER_KEY}" (Controller + TOKEN_FILE)`);
-    return { configPath: traeConfig, backupPath, existedBefore, installedHash };
+    return { configPath: traeConfig, backupPath, existedBefore, installedHash, originalHash };
   }
 
   if (options.beforeWrite) {
-    await options.beforeWrite({ configPath: traeConfig, backupPath, existedBefore, installedHash });
+    await options.beforeWrite({
+      configPath: traeConfig,
+      backupPath,
+      existedBefore,
+      installedHash,
+      originalHash,
+    });
   }
   await assertClientConfigUnchanged(traeConfig, snapshot);
   await writeTextAtomic(traeConfig, next);
   log('OK', `TRAE config updated: ${traeConfig}`);
-  return { configPath: traeConfig, backupPath, existedBefore, installedHash };
+  return { configPath: traeConfig, backupPath, existedBefore, installedHash, originalHash };
 }
 
 // --- 客户端配置卸载 ---

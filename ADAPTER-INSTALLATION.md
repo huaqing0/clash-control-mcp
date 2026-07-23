@@ -131,7 +131,10 @@ npm exec -- clash-control-adapter install \
 --clients codex,zcode,trae
 ```
 
-不传 `--clients` 时安装/升级默认目标为 `codex,zcode,trae`。完整验收和卸载会从受保护的 journal/manifest 读取实际集合；若再次显式传入，必须与记录完全一致。
+不传 `--clients` 时，首次安装默认目标为 `codex,zcode,trae`；对已安装 Adapter
+执行升级或配置刷新时，会沿用已验证 journal 中记录的客户端集合和精确配置路径。
+若再次显式传入，集合必须与记录完全一致（顺序可不同）。当前不支持通过升级命令增删
+客户端；这样可以避免旧配置和 Controller Secret 脱离后续卸载记录。
 
 | 客户端 | 当前全局配置路径 |
 |---|---|
@@ -186,6 +189,9 @@ npm exec -- clash-control-adapter upgrade \
 ```
 
 升级同样使用 staging、哈希校验、备份、App rename 事务和失败回滚。完成后状态为 `PENDING_RESTART`。
+升级只接受已提交为 `VERIFIED` 的安装/升级 lineage。早期没有 acceptance journal 的
+Adapter 安装不会被自动迁移；应先依据可信备份恢复官方 App，再使用当前安装流程重新
+安装。脚本不会用未验证的旧 manifest 猜测客户端或恢复范围。
 
 ## 9. 完整验证
 
@@ -211,7 +217,7 @@ npm exec -- clash-control-adapter verify \
 1. `/Applications/Clash Verge.app` 的 Bundle、版本、架构、必需 sidecar、manifest、签名/公证策略和 bundle hash。
 2. 凭据文件的文件类型、单硬链接、owner、`0600` 权限及严格 schema。
 3. 所选客户端的 `clash-control` 配置、Controller 环境字段和 `CLASH_VERGE_ADAPTER_TOKEN_FILE`。
-4. 对 active acceptance 强制按固定顺序执行：正确 token 的 health 与版本/capability 核对 → 错误 token 必须 `401` → 真实读取 Profile 且 UID 未变。
+4. 对 active acceptance 强制按安全顺序执行：错误 token 必须 `401` → 用 `lsof`/`ps` 核对监听进程属于当前用户且可执行文件来自已检查的 `/Applications/Clash Verge.app` → 正确 token 的 health 与版本/capability 核对 → 真实读取 Profile 且 UID 未变 → 再次核对监听进程未变化。
 5. 随后真实启动 MCP 子进程，完成 `initialize` / `tools/list`，并调用、解析和核对 `clash.capabilities` 的 Adapter 握手字段。
 6. 全部通过才把 journal 和升级 lineage 提交为 `VERIFIED`。任一关键项失败时，`--recover-on-failure` 会正常退出 App、恢复操作前 App/凭据/客户端配置、重启原 App，并验证 Profile UID、Controller 及不改变节点的出网 delay probe。
 
@@ -288,6 +294,6 @@ npm exec -- clash-control-adapter uninstall \
 
 1. `1.0.0-rc.1-qa` 不是已签名的生产发行版；未签名或未公证构建只允许本机 QA。
 2. 安装器完成后不会自动启动 Clash Verge；必须重启 App 和 MCP 客户端后再验证。
-3. 安装验证只覆盖 App、凭据、客户端配置、HTTP 鉴权和 MCP 握手；真实 Profile 刷新、激活、commit、rollback 与重启恢复需另行做受控桌面验收。
+3. 安装验证覆盖 App、凭据、客户端配置、监听进程身份、HTTP 鉴权和 MCP 握手；真实 Profile 刷新、激活、commit、rollback 与重启恢复需另行做受控桌面验收。
 4. 不得以 `--configure-only` 的成功代替 Adapter App 安装成功。
 5. GPL-3.0 相关发行义务与免责声明适用于 Adapter App；MCP Server 自身许可证以仓库声明为准。

@@ -12,6 +12,7 @@ import { writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactString } from '../src/redaction.js';
+import { readResponseTextLimited } from '../src/http-response.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SECRET = process.env.CLASH_CONTROLLER_SECRET!;
@@ -74,7 +75,7 @@ async function testEndpoint(
         text = '';
       }
     } else {
-      text = await res.text();
+      text = await readResponseTextLimited(res, 16 * 1024 * 1024, 'Controller response');
     }
     if (!res.ok) {
       results.push({
@@ -133,7 +134,8 @@ async function testDelayEndpoint(): Promise<void> {
       headers: { Authorization: `Bearer ${SECRET}` },
       signal: controller.signal,
     });
-    const data = (await res.json()) as { proxies: Record<string, { type: string }> };
+    const text = await readResponseTextLimited(res, 16 * 1024 * 1024, 'Controller response');
+    const data = JSON.parse(text) as { proxies: Record<string, { type: string }> };
     let testProxy: string | null = null;
     for (const [name, p] of Object.entries(data.proxies)) {
       if (!['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Direct', 'Reject', 'Compatible', 'Pass'].includes(p.type)) {

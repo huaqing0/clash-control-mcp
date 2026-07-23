@@ -31,7 +31,7 @@ import type {
 import { OPTIMIZER_REPORT_SCHEMA_VERSION } from './types.js';
 import { collectBaselineFingerprint } from './baseline.js';
 import { normalizeError } from '../errors.js';
-import { redactString } from '../redaction.js';
+import { redactString, redactUrlForDisplay } from '../redaction.js';
 import { getGeneratedConfig, getGeneratedProxyProviderHealthChecks } from '../tools/audit.js';
 
 export interface HealthChecksOptimizerResult extends OptimizerReport {
@@ -173,7 +173,11 @@ export async function optimizeHealthChecks(
         collectedAt: new Date().toISOString(),
         value: groupHealthChecks.map((g) => ({
           ...g,
-          testUrl: g.testUrl ? redactString(g.testUrl) : undefined,
+          testUrl: g.testUrl
+            ? SAFE_HEALTH_CHECK_URLS.has(g.testUrl)
+              ? g.testUrl
+              : redactUrlForDisplay(g.testUrl)
+            : undefined,
         })),
         description: `${groupHealthChecks.length} 个自动选择组的健康检查配置（interval 单位: 秒, timeout 单位: 毫秒）`,
       });
@@ -239,7 +243,11 @@ export async function optimizeHealthChecks(
                 intervalSec: p.healthCheckIntervalSec,
                 timeoutMs: p.healthCheckTimeoutMs,
                 lazy: p.healthCheckLazy,
-                url: p.healthCheckUrl ? redactString(p.healthCheckUrl) : undefined,
+                url: p.healthCheckUrl
+                  ? SAFE_HEALTH_CHECK_URLS.has(p.healthCheckUrl)
+                    ? p.healthCheckUrl
+                    : redactUrlForDisplay(p.healthCheckUrl)
+                  : undefined,
               },
             })),
           },

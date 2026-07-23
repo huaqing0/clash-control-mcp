@@ -31,7 +31,8 @@ import {
   getClientConfigPaths, resolveController,
   configureCodex, configureZcode, configureTrae,
   spawnMcpAndHandshake, installStagedApp, restoreOfficialApp, recoverInterruptedAppTransactions,
-  acquireAdapterOperationLock, writeTextAtomic, createVerifiedAppBackup, sha256Text,
+  acquireAdapterOperationLock, createVerifiedAppBackup, sha256Text,
+  restoreClientConfigBackup,
   assertClashVergeStopped,
 } from './adapter-install-lib.mjs';
 import {
@@ -51,7 +52,7 @@ import {
   recoverAcceptanceEnvironment,
 } from './adapter-acceptance-runtime.mjs';
 import { existsSync } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 function parseArgs(argv) {
@@ -85,6 +86,9 @@ function parseArgs(argv) {
   if (!args.clients || args.clients.length === 0) args.clients = ['codex', 'zcode', 'trae'];
   const invalid = args.clients.filter((client) => !['codex', 'zcode', 'trae'].includes(client));
   if (invalid.length > 0) throw new Error(`unknown clients: ${invalid.join(', ')}`);
+  if (new Set(args.clients).size !== args.clients.length) {
+    throw new Error('--clients must not contain duplicates');
+  }
   if (args.adapterBuild && args.configureOnly) throw new Error('--adapter-build and --configure-only are mutually exclusive');
   return args;
 }
@@ -290,18 +294,16 @@ Options:
 
   async function rollback() {
     log('WARN', `rolling back transaction (state=${transaction.state})...`);
+    const clientRestoreErrors = [];
     // 回滚客户端配置
-    for (const { configPath, backupPath } of transaction.clientBackups) {
+    for (const clientBackup of transaction.clientBackups) {
       try {
-        if (backupPath && existsSync(backupPath)) {
-          await writeTextAtomic(configPath, await readFile(backupPath, 'utf8'));
-          log('OK', `restored ${configPath} from ${backupPath}`);
-        } else if (configPath && existsSync(configPath)) {
-          await unlink(configPath);
-          log('OK', `removed newly-created config ${configPath}`);
-        }
+        const restored = await restoreClientConfigBackup(clientBackup);
+        log('OK', `client rollback ${restored.status.toLowerCase()}: ${restored.configPath}`);
       } catch (e) {
-        log('ERROR', `failed to restore ${configPath}: ${e.message}`);
+        const detail = e instanceof Error ? e.message : String(e);
+        clientRestoreErrors.push(detail);
+        log('ERROR', `failed to restore client config: ${detail}`);
       }
     }
     // 删除凭据文件
@@ -327,6 +329,9 @@ Options:
         throw new Error(`RECOVERY_REQUIRED: App restore failed: ${error.message}`);
       }
     }
+    if (clientRestoreErrors.length > 0) {
+      throw new Error(`client config rollback incomplete: ${clientRestoreErrors.join('; ')}`);
+    }
     log('WARN', 'rollback complete');
   }
 
@@ -349,30 +354,32 @@ Options:
     // ================================================================
     setState('UPDATING_CLIENTS');
     for (const c of args.clients) {
-      const beforeWrite = acceptanceRecord ? async ({ configPath, installedHash }) => {
-        const before = await createAcceptanceFileBackup({
-          sourcePath: configPath,
-          backupPath: join(acceptanceRecord.journal.backupRoot, 'clients', `${c}.before`),
-          backupRoot: acceptanceRecord.journal.backupRoot,
-        });
-        acceptanceRecord.journal = await addAcceptanceClientSnapshot({
-          journalPath: acceptanceRecord.journalPath,
-          ...acceptanceRecord.constraints,
-          client: {
-            name: c,
-            path: resolve(configPath),
-            before,
-            after: { exists: true, hash: installedHash },
-          },
-        });
-      } : undefined;
+      const beforeWrite = acceptanceRecord
+        ? async (change) => {
+          const before = await createAcceptanceFileBackup({
+            sourcePath: change.configPath,
+            backupPath: join(acceptanceRecord.journal.backupRoot, 'clients', `${c}.before`),
+            backupRoot: acceptanceRecord.journal.backupRoot,
+          });
+          acceptanceRecord.journal = await addAcceptanceClientSnapshot({
+            journalPath: acceptanceRecord.journalPath,
+            ...acceptanceRecord.constraints,
+            client: {
+              name: c,
+              path: resolve(change.configPath),
+              before,
+              after: { exists: true, hash: change.installedHash },
+            },
+          });
+        }
+        : undefined;
       let result;
       if (c === 'codex') result = await configureCodex(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
       else if (c === 'zcode') result = await configureZcode(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
       else if (c === 'trae') result = await configureTrae(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
       else { log('WARN', `unknown client: ${c}`); continue; }
 
-      if (result?.configPath) transaction.clientBackups.push(result);
+      if (!args.dryRun && result?.configPath) transaction.clientBackups.push(result);
       if (!args.dryRun && result?.configPath) transaction.clientUpdated.push(result.configPath);
     }
 

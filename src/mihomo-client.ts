@@ -16,6 +16,8 @@
 
 import type { ClashControlConfig } from './config.js';
 import { ErrorCode, ClashControlMcpError, fromFetchError, type ErrorCodeType } from './errors.js';
+import { readResponseTextLimited } from './http-response.js';
+import { redactValueWithSecrets } from './redaction.js';
 import type {
   MihomoVersion,
   MihomoProxiesResponse,
@@ -26,6 +28,8 @@ import type {
   MihomoConnectionsResponse,
   MihomoDelayResult,
 } from './mihomo/types.js';
+
+const MAX_MIHOMO_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export interface MihomoRequestOptions {
   timeoutMs?: number;
@@ -125,15 +129,21 @@ export class MihomoClient {
 
     return new Promise<T>((resolve, reject) => {
       let settled = false;
+      let deadline: ReturnType<typeof setTimeout> | null = null;
       const requestTimeoutMs = requestOptions.timeoutMs ?? this.timeoutMs;
 
       const removeAbortListener = () => {
         requestOptions.signal?.removeEventListener('abort', onExternalAbort);
       };
+      const clearDeadline = () => {
+        if (deadline) clearTimeout(deadline);
+        deadline = null;
+      };
 
       const fail = (error: ClashControlMcpError, destroy = false) => {
         if (settled) return;
         settled = true;
+        clearDeadline();
         removeAbortListener();
         if (destroy) {
           try { req.destroy(); } catch { /* already destroyed */ }
@@ -144,6 +154,7 @@ export class MihomoClient {
       const succeed = (value: T) => {
         if (settled) return;
         settled = true;
+        clearDeadline();
         removeAbortListener();
         resolve(value);
       };
@@ -153,8 +164,26 @@ export class MihomoClient {
       };
 
       const req = http.request(httpOptions, (res) => {
-        let data = '';
-        res.on('data', (chunk: Buffer) => (data += chunk.toString()));
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buffer.length;
+          if (totalBytes > MAX_MIHOMO_RESPONSE_BYTES) {
+            try { res.destroy(); } catch { /* already destroyed */ }
+            fail(
+              new ClashControlMcpError(
+                ErrorCode.PAYLOAD_LIMIT_EXCEEDED,
+                'Mihomo response exceeds the 16 MiB limit',
+                true,
+              ),
+              true,
+            );
+            return;
+          }
+          chunks.push(buffer);
+        });
         res.on('end', () => {
           if (settled) return;
 
@@ -191,7 +220,8 @@ export class MihomoClient {
           }
 
           try {
-            succeed(JSON.parse(data) as T);
+            const data = Buffer.concat(chunks, totalBytes).toString('utf8');
+            succeed(redactValueWithSecrets(JSON.parse(data), [this.secret]) as T);
           } catch {
             fail(
               new ClashControlMcpError(
@@ -215,7 +245,7 @@ export class MihomoClient {
         );
       });
 
-      req.setTimeout(requestTimeoutMs, () => {
+      deadline = setTimeout(() => {
         fail(
           new ClashControlMcpError(
             ErrorCode.CONTROLLER_TIMEOUT,
@@ -224,7 +254,7 @@ export class MihomoClient {
           ),
           true
         );
-      });
+      }, requestTimeoutMs);
 
       if (requestOptions.signal?.aborted) {
         onExternalAbort();
@@ -260,15 +290,30 @@ export class MihomoClient {
       );
     }
 
-    const text = await response.text();
+    let text: string;
     try {
-      return JSON.parse(text) as T;
+      text = await readResponseTextLimited(
+        response,
+        MAX_MIHOMO_RESPONSE_BYTES,
+        'Mihomo response',
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('exceeds')) {
+        throw new ClashControlMcpError(
+          ErrorCode.PAYLOAD_LIMIT_EXCEEDED,
+          'Mihomo response exceeds the 16 MiB limit',
+          true,
+        );
+      }
+      throw error;
+    }
+    try {
+      return redactValueWithSecrets(JSON.parse(text), [this.secret]) as T;
     } catch {
       throw new ClashControlMcpError(
         ErrorCode.CONTROLLER_UNREACHABLE,
         'Mihomo returned non-JSON response',
-        true,
-        { bodyPreview: text.slice(0, 100) }
+        true
       );
     }
   }
@@ -410,39 +455,45 @@ export class MihomoClient {
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      let deadline: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (error?: ClashControlMcpError, destroy = false) => {
+        if (settled) return;
+        settled = true;
+        if (deadline) clearTimeout(deadline);
+        deadline = null;
+        if (destroy) {
+          try { req.destroy(); } catch { /* already destroyed */ }
+        }
+        if (error) reject(error);
+        else resolve();
+      };
 
       const req = http.request(options, (res) => {
         res.on('data', () => {});
         res.on('end', () => {
           if (settled) return;
-          settled = true;
           if (res.statusCode === 401 || res.statusCode === 403) {
-            reject(new ClashControlMcpError(ErrorCode.CONTROLLER_UNAUTHORIZED, 'Mihomo controller rejected the secret (socket auth failed)', true));
+            finish(new ClashControlMcpError(ErrorCode.CONTROLLER_UNAUTHORIZED, 'Mihomo controller rejected the secret (socket auth failed)', true));
           } else if (res.statusCode === 404) {
-            reject(new ClashControlMcpError(notFoundCode, 'Requested resource not found', false));
+            finish(new ClashControlMcpError(notFoundCode, 'Requested resource not found', false));
           } else if (res.statusCode === 400) {
-            reject(new ClashControlMcpError(badRequestCode, 'Controller rejected the request', false));
+            finish(new ClashControlMcpError(badRequestCode, 'Controller rejected the request', false));
           } else if (res.statusCode && res.statusCode >= 400) {
-            reject(new ClashControlMcpError(ErrorCode.OPERATION_NOT_ALLOWED, `Mihomo returned HTTP ${res.statusCode} via socket`, true));
+            finish(new ClashControlMcpError(ErrorCode.OPERATION_NOT_ALLOWED, `Mihomo returned HTTP ${res.statusCode} via socket`, true));
           } else {
-            resolve();
+            finish();
           }
         });
       });
 
       req.on('error', () => {
-        if (settled) return;
-        settled = true;
-        try { req.destroy(); } catch { /* already destroyed */ }
-        reject(new ClashControlMcpError(ErrorCode.CONTROLLER_UNREACHABLE, 'Cannot connect to Mihomo unix socket for PUT', true));
+        finish(new ClashControlMcpError(ErrorCode.CONTROLLER_UNREACHABLE, 'Cannot connect to Mihomo unix socket for PUT', true), true);
       });
 
-      req.setTimeout(this.timeoutMs, () => {
-        if (settled) return;
-        settled = true;
-        try { req.destroy(); } catch { /* already destroyed */ }
-        reject(new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, 'Socket PUT request timed out', true));
-      });
+      deadline = setTimeout(() => {
+        finish(new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, 'Socket PUT request timed out', true), true);
+      }, this.timeoutMs);
 
       req.write(body);
       req.end();
@@ -637,37 +688,43 @@ export class MihomoClient {
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      let deadline: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (error?: ClashControlMcpError, destroy = false) => {
+        if (settled) return;
+        settled = true;
+        if (deadline) clearTimeout(deadline);
+        deadline = null;
+        if (destroy) {
+          try { req.destroy(); } catch { /* already destroyed */ }
+        }
+        if (error) reject(error);
+        else resolve();
+      };
 
       const req = http.request(options, (res) => {
         res.on('data', () => {});
         res.on('end', () => {
           if (settled) return;
-          settled = true;
           if (res.statusCode === 401 || res.statusCode === 403) {
-            reject(new ClashControlMcpError(ErrorCode.CONTROLLER_UNAUTHORIZED, 'Auth failed via socket', true));
+            finish(new ClashControlMcpError(ErrorCode.CONTROLLER_UNAUTHORIZED, 'Auth failed via socket', true));
           } else if (res.statusCode === 404) {
-            reject(new ClashControlMcpError(ErrorCode.CONNECTION_NOT_FOUND, 'Connection not found', false));
+            finish(new ClashControlMcpError(ErrorCode.CONNECTION_NOT_FOUND, 'Connection not found', false));
           } else if (res.statusCode && res.statusCode >= 400) {
-            reject(new ClashControlMcpError(ErrorCode.OPERATION_NOT_ALLOWED, `HTTP ${res.statusCode} via socket`, true));
+            finish(new ClashControlMcpError(ErrorCode.OPERATION_NOT_ALLOWED, `HTTP ${res.statusCode} via socket`, true));
           } else {
-            resolve();
+            finish();
           }
         });
       });
 
       req.on('error', () => {
-        if (settled) return;
-        settled = true;
-        try { req.destroy(); } catch { /* already destroyed */ }
-        reject(new ClashControlMcpError(ErrorCode.CONTROLLER_UNREACHABLE, 'Socket DELETE failed', true));
+        finish(new ClashControlMcpError(ErrorCode.CONTROLLER_UNREACHABLE, 'Socket DELETE failed', true), true);
       });
 
-      req.setTimeout(this.timeoutMs, () => {
-        if (settled) return;
-        settled = true;
-        try { req.destroy(); } catch { /* already destroyed */ }
-        reject(new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, 'Socket DELETE timed out', true));
-      });
+      deadline = setTimeout(() => {
+        finish(new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, 'Socket DELETE timed out', true), true);
+      }, this.timeoutMs);
 
       req.end();
     });

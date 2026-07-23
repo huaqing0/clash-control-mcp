@@ -351,18 +351,9 @@ function fileSize(path: string): number | undefined {
   }
 }
 
-/**
- * 对订阅 URL 进行深度脱敏：仅保留 scheme + host，路径与查询参数全部替换为 ***。
- * 比 redactValue 的通用字符串脱敏更严格，因为订阅 URL 的路径段往往本身就是凭据。
- */
+/** Subscription URLs are private configuration and are never returned. */
 function redactSubscriptionUrl(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}/***`;
-  } catch {
-    return '***';
-  }
+  return url ? '***' : null;
 }
 
 // --- clash.profiles.inspect_chain ---

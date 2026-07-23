@@ -6,8 +6,10 @@
 git clone https://github.com/huaqing0/clash-control-mcp.git
 cd clash-control-mcp
 npm install
+npm run check:format
+npm run typecheck
 npm run build
-npm test
+npm test -- --no-file-parallelism
 ```
 
 ## Running Smoke Test
@@ -45,6 +47,8 @@ src/
     doctor.ts
     detect.ts
 scripts/
+  adapter-*.mjs          # Adapter install, verification, transaction and patch lifecycle
+  check-format.mjs       # Dependency-free formatting gate
   smoke-test-controller.ts
   generate-artifacts.ts
 tests/
@@ -63,7 +67,9 @@ tests/
 - Never commit `.env` or any file containing secrets
 - Never log secrets, tokens, or subscription URLs
 - All MCP outputs must pass through `redactValue()`
-- Secret only from environment variables
+- The process receives secrets from environment variables or an owner-only
+  Adapter credentials file; installers may write the Controller secret only to
+  the selected client's private MCP environment configuration
 - See [SECURITY.md](SECURITY.md)
 
 ## Testing
@@ -75,10 +81,12 @@ tests/
 
 ## GitHub Actions policy
 
-The repository workflow is manual-only. It runs one standard Linux validation
-job and does not schedule builds, create platform installers, or run a build
-matrix. Platform-specific and real-desktop acceptance remains an explicit local
-maintainer step.
+The repository runs one `macos-15` validation job for changes to code, tests,
+packaged metadata, and release documentation on `main` pushes and pull requests;
+it also supports manual dispatch. The job performs format, type, build, serial
+test, and npm package-content checks. It has no schedule, build matrix, or full
+Clash Verge client build. Real-desktop Adapter acceptance remains an explicit
+local maintainer step.
 
 ## Version Compatibility
 

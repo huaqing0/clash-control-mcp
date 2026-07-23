@@ -30,7 +30,7 @@ import { SnapshotManager } from '../snapshot.js';
 import { TransactionStore } from '../transaction-store.js';
 import { runHealthChecks, type HealthCheckResult } from '../health-check.js';
 import { getWorkspaceManager } from './config-workspace.js';
-import { validateWorkspace } from '../config-validate.js';
+import { assessWorkspaceRisk, validateWorkspace } from '../config-validate.js';
 import { configFingerprint } from '../rule-fingerprint.js';
 import { redactValue } from '../redaction.js';
 import { atomicWriteFile } from '../atomic-write.js';
@@ -202,7 +202,7 @@ export async function applyTransaction(
   // P0-1: High-risk owners require their dedicated strong-confirmation tools.
   // Medium-risk generic workspace changes are allowed only through the
   // authenticated Adapter, which can verify Verge persistence and GUI refresh.
-  const riskAssessment = assessTransactionRisk(ws);
+  const riskAssessment = assessWorkspaceRisk(ws);
   if (riskAssessment.level === 'high') {
     throw new ClashControlMcpError(
       ErrorCode.OPERATION_NOT_ALLOWED,
@@ -1178,55 +1178,6 @@ function failClosedResult(workspaceId: string, _detection: VergeDetectionResult)
         'Required capabilities: externalReloadSupported, guiStateSyncVerified, writeFeaturesEnabled are all false. ' +
         'Manual steps: 1) Modify the config file manually. 2) Restart Verge. 3) Verify the config is applied correctly.',
     },
-  };
-}
-
-/**
- * P0-1: Assess risk level of the transaction.
- * v0.3 only allows low-risk changes.
- */
-function assessTransactionRisk(ws: { changes: Array<{ change: { type: string; key?: string; section?: string } }> }): {
-  level: 'low' | 'medium' | 'high';
-  highRiskChanges: number;
-  mediumRiskChanges: number;
-  lowRiskChanges: number;
-} {
-  const HIGH_RISK_KEYS = new Set([
-    'allow-lan', 'bind-address', 'external-controller', 'secret',
-    'mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port',
-    'authentication', 'proxy-providers', 'rule-providers',
-  ]);
-  const MEDIUM_RISK_KEYS = new Set([
-    'ipv6', 'tun', 'dns', 'sniffer', 'sniffing', 'proxy-groups',
-  ]);
-
-  let high = 0, medium = 0, low = 0;
-  const ruleRemovalCount = ws.changes.filter((entry) => entry.change.type === 'rule_remove').length;
-
-  for (const applied of ws.changes) {
-    const change = applied.change;
-    let risk: 'low' | 'medium' | 'high' = 'low';
-
-    if (change.type === 'rule_remove' && ruleRemovalCount > 10) {
-      risk = 'high';
-    } else if (change.type === 'set' && change.key) {
-      if (HIGH_RISK_KEYS.has(change.key)) risk = 'high';
-      else if (MEDIUM_RISK_KEYS.has(change.key)) risk = 'medium';
-    } else if (change.type === 'merge_section' && change.section) {
-      if (change.section === 'tun') risk = 'high';
-      else if (MEDIUM_RISK_KEYS.has(change.section)) risk = 'medium';
-    }
-
-    if (risk === 'high') high++;
-    else if (risk === 'medium') medium++;
-    else low++;
-  }
-
-  return {
-    level: high > 0 ? 'high' : medium > 0 ? 'medium' : 'low',
-    highRiskChanges: high,
-    mediumRiskChanges: medium,
-    lowRiskChanges: low,
   };
 }
 

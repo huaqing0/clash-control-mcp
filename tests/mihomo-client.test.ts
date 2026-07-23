@@ -277,4 +277,84 @@ describe('MihomoClient transport integration', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it('rejects a Controller response whose declared size exceeds the hard limit', async () => {
+    const tcpServer = createServer((_request, response) => {
+      response.writeHead(200, {
+        'content-type': 'application/json',
+        'content-length': String(16 * 1024 * 1024 + 1),
+      });
+      response.end('{}');
+    });
+    await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
+    const address = tcpServer.address();
+    if (!address || typeof address === 'string') throw new Error('TCP test server did not expose a port');
+
+    try {
+      const client = new MihomoClient(clientConfig(
+        `http://127.0.0.1:${address.port}`,
+        'test-secret',
+      ));
+      await expect(client.getVersion()).rejects.toMatchObject({
+        code: ErrorCode.PAYLOAD_LIMIT_EXCEEDED,
+      });
+    } finally {
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+    }
+  });
+
+  it('does not return a raw Controller secret echoed in a non-JSON body', async () => {
+    const secret = 'raw-controller-secret-value';
+    const tcpServer = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end(`unexpected response containing ${secret}`);
+    });
+    await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
+    const address = tcpServer.address();
+    if (!address || typeof address === 'string') throw new Error('TCP test server did not expose a port');
+
+    try {
+      const client = new MihomoClient(clientConfig(
+        `http://127.0.0.1:${address.port}`,
+        secret,
+      ));
+      const error = await client.getVersion().catch((caught) => caught);
+      expect(JSON.stringify(error)).not.toContain(secret);
+    } finally {
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+    }
+  });
+
+  unixIt('enforces a total Unix-socket deadline even when bytes keep arriving', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'clash-mcp-socket-deadline-'));
+    const socketPath = join(directory, 'mihomo.sock');
+    const intervals = new Set<ReturnType<typeof setInterval>>();
+    const socketServer = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.write('{"meta":');
+      const interval = setInterval(() => response.write(' '), 30);
+      intervals.add(interval);
+      response.on('close', () => {
+        clearInterval(interval);
+        intervals.delete(interval);
+      });
+    });
+    await new Promise<void>((resolve) => socketServer.listen(socketPath, resolve));
+
+    try {
+      const client = new MihomoClient({
+        ...clientConfig('http://127.0.0.1:65534', 'test-secret', socketPath),
+        requestTimeoutMs: 100,
+      });
+      const startedAt = Date.now();
+      await expect(client.getVersion()).rejects.toMatchObject({
+        code: ErrorCode.CONTROLLER_TIMEOUT,
+      });
+      expect(Date.now() - startedAt).toBeLessThan(350);
+    } finally {
+      for (const interval of intervals) clearInterval(interval);
+      await new Promise<void>((resolve) => socketServer.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

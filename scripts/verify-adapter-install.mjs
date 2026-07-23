@@ -20,11 +20,13 @@ import {
   CREDENTIALS_PATH, MCP_SERVER_KEY, TOML_MARKER_START, TOML_MARKER_END,
   log, getClientConfigPaths, readCredentialsStrict, spawnMcpAndHandshake,
   resolveController, nodePath, serverEntry, acquireAdapterOperationLock,
-  readClientConfigStrict,
+  readClientConfigStrict, fetchTextBounded,
 } from './adapter-install-lib.mjs';
 import { inspectAdapterApp } from './adapter-app-transaction.mjs';
+import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import {
   markAcceptanceVerified,
   readAcceptanceJournal,
@@ -34,6 +36,9 @@ import {
   loadActiveAcceptance,
   recoverAcceptanceEnvironment,
 } from './adapter-acceptance-runtime.mjs';
+
+const execFileAsync = promisify(execFile);
+const EXPECTED_ADAPTER_EXECUTABLE = '/Applications/Clash Verge.app/Contents/MacOS/clash-verge';
 
 function parseArgs(argv) {
   const args = {
@@ -260,17 +265,79 @@ const REQUIRED_ADAPTER_CAPABILITIES = [
   'operations.rollback',
 ];
 
-async function adapterRequest(url, init = {}, timeoutMs = 5000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+function parseAdapterJson(response, label) {
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
+    return response.text ? JSON.parse(response.text) : {};
+  } catch {
+    throw new Error(`${label} returned invalid JSON`);
   }
 }
 
-// Fixed v0.5-D.4 order: health -> bad auth -> real Profile read.
+export function parseListenerPids(stdout) {
+  return [...new Set(
+    stdout.split(/\r?\n/)
+      .filter((line) => /^p\d+$/.test(line))
+      .map((line) => Number(line.slice(1))),
+  )];
+}
+
+export function parseProcessIdentity(stdout) {
+  const match = stdout.trim().match(/^(\d+)\s+(.+)$/);
+  if (!match) throw new Error('cannot parse Adapter listener process identity');
+  return { uid: Number(match[1]), executable: match[2] };
+}
+
+async function assertAdapterListenerIdentity(credentials, expectedPid = null) {
+  const endpoint = new URL(credentials.endpoint);
+  const port = endpoint.port || '80';
+  const { stdout: listenerStdout } = await execFileAsync('/usr/sbin/lsof', [
+    '-nP',
+    `-iTCP@127.0.0.1:${port}`,
+    '-sTCP:LISTEN',
+    '-Fp',
+  ]);
+  const pids = parseListenerPids(listenerStdout);
+  if (pids.length !== 1) {
+    throw new Error(`expected exactly one Adapter listener, found ${pids.length}`);
+  }
+  const pid = pids[0];
+  if (expectedPid !== null && pid !== expectedPid) {
+    throw new Error('Adapter listener process changed during verification');
+  }
+
+  const { stdout: processStdout } = await execFileAsync('/bin/ps', [
+    '-p',
+    String(pid),
+    '-o',
+    'uid=,comm=',
+  ]);
+  const identity = parseProcessIdentity(processStdout);
+  if (typeof process.getuid === 'function' && identity.uid !== process.getuid()) {
+    throw new Error('Adapter listener is not owned by the current user');
+  }
+  if (identity.executable !== EXPECTED_ADAPTER_EXECUTABLE) {
+    throw new Error('Adapter listener executable does not match the installed Clash Verge App');
+  }
+
+  const { stdout: textMappings } = await execFileAsync('/usr/sbin/lsof', [
+    '-a',
+    '-p',
+    String(pid),
+    '-d',
+    'txt',
+    '-Fn',
+  ]);
+  const executableMappings = textMappings.split(/\r?\n/)
+    .filter((line) => line.startsWith('n'))
+    .map((line) => line.slice(1));
+  if (!executableMappings.includes(EXPECTED_ADAPTER_EXECUTABLE)) {
+    throw new Error('Adapter listener executable mapping does not match the installed App');
+  }
+  return pid;
+}
+
+// Secret-safe order: wrong-token challenge -> listener identity -> authenticated
+// health -> real Profile read. The listener identity is rechecked afterward.
 async function checkHealth(credentials, appInspection, expectedRuntime = null) {
   const url = `${credentials.endpoint}/adapter/v1/health`;
   log('INFO', `authenticated health check: GET ${url}`);
@@ -278,11 +345,28 @@ async function checkHealth(credentials, appInspection, expectedRuntime = null) {
     if (expectedRuntime && credentials.installationId !== expectedRuntime.installationId) {
       throw new Error('credentials installationId does not match the acceptance journal');
     }
-    const res = await adapterRequest(url, {
-      headers: { Authorization: `Bearer ${credentials.token}` },
-    });
+    log('INFO', 'negative authentication check...');
+    const bad = await fetchTextBounded(
+      url,
+      { headers: { Authorization: 'Bearer definitely-wrong-token-0000000000' } },
+      5_000,
+      64 * 1024,
+      'Adapter authentication response',
+    );
+    if (bad.status !== 401) throw new Error(`wrong bearer token returned HTTP ${bad.status}, expected 401`);
+
+    log('INFO', 'Adapter listener identity check...');
+    const listenerPid = await assertAdapterListenerIdentity(credentials);
+
+    const res = await fetchTextBounded(
+      url,
+      { headers: { Authorization: `Bearer ${credentials.token}` } },
+      5_000,
+      2 * 1024 * 1024,
+      'Adapter health response',
+    );
     if (!res.ok) throw new Error(`health returned HTTP ${res.status}`);
-    const body = await res.json();
+    const body = parseAdapterJson(res, 'Adapter health');
     const expectedProtocol = expectedRuntime?.protocolVersion ?? credentials.protocolVersion;
     const expectedVersion = expectedRuntime?.vergeVersion ?? appInspection.version;
     const expectedBuildId = expectedRuntime?.adapterBuildId ?? appInspection.manifest?.adapterBuildId;
@@ -296,18 +380,16 @@ async function checkHealth(credentials, appInspection, expectedRuntime = null) {
       throw new Error('health capability set is incomplete');
     }
 
-    log('INFO', 'negative authentication check...');
-    const bad = await adapterRequest(url, {
-      headers: { Authorization: 'Bearer definitely-wrong-token-0000000000' },
-    });
-    if (bad.status !== 401) throw new Error(`wrong bearer token returned HTTP ${bad.status}, expected 401`);
-
     log('INFO', 'read-only Profile check...');
-    const profilesResponse = await adapterRequest(`${credentials.endpoint}/adapter/v1/profiles`, {
-      headers: { Authorization: `Bearer ${credentials.token}` },
-    });
+    const profilesResponse = await fetchTextBounded(
+      `${credentials.endpoint}/adapter/v1/profiles`,
+      { headers: { Authorization: `Bearer ${credentials.token}` } },
+      5_000,
+      2 * 1024 * 1024,
+      'Adapter profiles response',
+    );
     if (!profilesResponse.ok) throw new Error(`Profile read returned HTTP ${profilesResponse.status}`);
-    const profilesBody = await profilesResponse.json();
+    const profilesBody = parseAdapterJson(profilesResponse, 'Adapter profiles');
     if (profilesBody?.ok !== true || !profilesBody.profiles || typeof profilesBody.profiles !== 'object') {
       throw new Error('Profile response schema is invalid');
     }
@@ -322,7 +404,8 @@ async function checkHealth(credentials, appInspection, expectedRuntime = null) {
         throw new Error('active Profile UID changed during installation');
       }
     }
-    log('OK', `health/version/capabilities OK; bad authentication rejected; Profile read succeeded`);
+    await assertAdapterListenerIdentity(credentials, listenerPid);
+    log('OK', `listener identity and health/version/capabilities OK; bad authentication rejected; Profile read succeeded`);
     return { ok: true, health: body, currentProfileUid };
   } catch (e) {
     log('WARN', `Adapter runtime verification failed: ${e.message}`);
@@ -432,7 +515,8 @@ Options:
     try {
       if (!controller) throw new Error('Controller configuration is unavailable for acceptance');
       // File preflight is read-only. Runtime checks below retain the mandatory
-      // v0.5-D.4 order: health -> bad auth -> Profile -> MCP -> capabilities.
+      // Secret-safe order: bad auth -> listener identity -> health -> Profile
+      // -> listener identity recheck -> MCP -> capabilities.
       const credentials = await verifyCredentials();
       if (!credentials) throw new Error('credentials verification failed');
       const app = await inspectAdapterApp('/Applications/Clash Verge.app', {

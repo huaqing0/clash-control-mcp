@@ -8,8 +8,12 @@
 - Secret is never written to source code, logs, reports, fixtures, or MCP return values
 - All MCP tool outputs pass through `redactValue()` which strips:
   - Bearer tokens
-  - URL query parameters (`token=`, `key=`, `api_key=`, `secret=`, `password=`)
-  - Object keys matching sensitive names (`secret`, `token`, `password`, `apikey`, `authorization`)
+  - URL query parameters (`token=`, `key=`, `api_key=`, `access_token=`,
+    `refresh_token=`, `client_secret=`, `secret=`, `password=`)
+  - Object keys matching sensitive names, including compound variants such as
+    `client_secret`, `refreshToken`, `webdav_password`, and `subscriptionUrl`
+  - The exact runtime Controller secret or Adapter token if an untrusted peer
+    echoes it under an otherwise innocuous field name
 
 ## File Permissions
 
@@ -65,7 +69,7 @@ These settings require explicit user confirmation:
 - Config directory / kernel directory
 - Startup scripts
 
-## Never Exposed
+## Not Exposed as User-Controlled Passthrough
 
 - Arbitrary shell execution
 - Arbitrary file paths
@@ -77,10 +81,33 @@ These settings require explicit user confirmation:
 
 ## Reporting Vulnerabilities
 
-Please open a GitHub issue with a `security` label. Do not include secrets or tokens in the report.
+Use GitHub's private vulnerability reporting / Security Advisory flow:
+<https://github.com/huaqing0/clash-control-mcp/security/advisories/new>.
+If private reporting is unavailable, open a public issue that requests a private
+contact channel but contains no vulnerability details, exploit steps, secrets,
+tokens, subscription URLs, or private configuration.
+
 ## Clash Verge Adapter boundary
 
-The optional Clash Verge Adapter must bind only to a loopback address. Clash Control MCP rejects non-loopback Adapter URLs, requires a token of at least 32 characters, bounds request time and response size, and never returns the token through capabilities or tool results. The supported installer stores the Adapter token only in an owner-only `0600` credentials file and gives clients a `CLASH_VERGE_ADAPTER_TOKEN_FILE` pointer. Raw `CLASH_VERGE_ADAPTER_TOKEN` remains only as a legacy PoC fallback. Profile activation uses a one-time, context-bound confirmation nonce and fails when the active Profile changes between preview and execution.
+The optional Clash Verge Adapter must bind only to a loopback address. Clash
+Control MCP rejects non-loopback Adapter URLs, requires a token of at least 32
+characters, enforces total request deadlines, and stream-limits response bodies
+to 2 MiB before buffering. The supported installer stores the Adapter token only
+in an owner-only `0600` credentials file and gives clients a
+`CLASH_VERGE_ADAPTER_TOKEN_FILE` pointer. Raw `CLASH_VERGE_ADAPTER_TOKEN` remains
+only as a legacy PoC fallback.
+
+Before installation verification sends the real token, it requires a wrong-token
+`401` response and checks with fixed `lsof`/`ps` commands that the listener is
+owned by the current user and maps to
+`/Applications/Clash Verge.app/Contents/MacOS/clash-verge`; it checks the same PID
+again after the authenticated Profile read. This reduces cross-user fixed-port
+squatting risk. It is not a sandbox against malware already running as the same
+user, because that process has the same access boundary as the owner-only
+credentials file.
+
+Profile activation uses a one-time, context-bound confirmation nonce and fails
+when the active Profile changes between preview and execution.
 
 ## Verge Preferences & Hotkeys (v1.1)
 

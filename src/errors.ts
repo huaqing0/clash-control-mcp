@@ -3,7 +3,7 @@
  * Aligned with v2.3.1 §16 error codes through the v0.2-A runtime subset.
  */
 
-import { redactString } from './redaction.js';
+import { redactString, redactValue } from './redaction.js';
 
 export const ErrorCode = {
   CONTROLLER_UNREACHABLE: 'CONTROLLER_UNREACHABLE',
@@ -76,12 +76,12 @@ export class ClashControlMcpError extends Error {
   }
 
   toJSON(): ClashControlError {
-    return {
+    return redactValue({
       code: this.code,
       message: this.message,
       recoverable: this.recoverable,
       ...(this.details ? { details: this.details } : {}),
-    };
+    }) as ClashControlError;
   }
 }
 
@@ -170,7 +170,7 @@ export function fromFetchError(url: string, cause: unknown): ClashControlMcpErro
   while (current && depth < 5) {
     if (current instanceof Error) {
       if (current.name === 'AbortError' || current.message.includes('timeout') || current.message.includes('timed out') || current.message.includes('aborted')) {
-        return new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, `Request to ${url} timed out`, true);
+        return new ClashControlMcpError(ErrorCode.CONTROLLER_TIMEOUT, 'Mihomo controller request timed out', true);
       }
     }
     current = (current as Error & { cause?: unknown })?.cause;
@@ -182,7 +182,7 @@ export function fromFetchError(url: string, cause: unknown): ClashControlMcpErro
   if (sysCode) {
     return new ClashControlMcpError(
       ErrorCode.CONTROLLER_UNREACHABLE,
-      `Cannot connect to Mihomo controller at ${url}`,
+      'Cannot connect to the configured Mihomo controller',
       true,
       { systemError: sysCode }
     );
@@ -193,14 +193,14 @@ export function fromFetchError(url: string, cause: unknown): ClashControlMcpErro
   if (connMsg) {
     return new ClashControlMcpError(
       ErrorCode.CONTROLLER_UNREACHABLE,
-      `Cannot connect to Mihomo controller at ${url}`,
+      'Cannot connect to the configured Mihomo controller',
       true
     );
   }
 
   return new ClashControlMcpError(
     ErrorCode.INTERNAL_ERROR,
-    `Unexpected error requesting ${url}`,
+    'Unexpected Mihomo controller request error',
     false,
     { cause: safeMessage(cause) }
   );

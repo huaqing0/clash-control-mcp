@@ -490,4 +490,43 @@ describe('VergeAdapterClient', () => {
       errorCode: 'MALFORMED_RESPONSE',
     });
   });
+
+  it('rejects an oversized streaming response before parsing it', async () => {
+    const chunk = Buffer.alloc(256 * 1024, 0x61);
+    const url = await listen((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      for (let index = 0; index < 9; index++) res.write(chunk);
+      res.end();
+    });
+    const client = new VergeAdapterClient({ url, token: TOKEN, timeoutMs: 2_000 });
+
+    await expect(client.health()).rejects.toMatchObject({
+      code: 'PAYLOAD_LIMIT_EXCEEDED',
+    });
+  });
+
+  it('removes the exact Adapter token from structured error bodies', async () => {
+    const url = await listen((_req, res) => {
+      res.statusCode = 500;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        ok: false,
+        errorCode: 'ROLLED_BACK',
+        error: `adapter accidentally echoed ${TOKEN}`,
+        rollbackInvoked: true,
+        rollbackVerified: true,
+      }));
+    });
+    const client = new VergeAdapterClient({ url, token: TOKEN, timeoutMs: 1_000 });
+    const result = await client.setVergeHotkeys(
+      {},
+      true,
+      {},
+      true,
+      '0123456789abcdef0123456789abcdef',
+    );
+
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+    expect(result.error).toContain('***');
+  });
 });

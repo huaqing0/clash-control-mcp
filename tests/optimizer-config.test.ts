@@ -1222,6 +1222,53 @@ describe('v1.0 整改 P0-3: 健康检查单位与配置来源', () => {
     expect(result.findings.some((f) => f.id.startsWith('finding_provider_interval_too_short_'))).toBe(true);
   });
 
+  it('does not expose private health-check hosts or paths in optimizer facts', async () => {
+    const privateUrl = 'https://private.example.invalid/tenant/path?access_token=secret';
+    const generatedPath = writeGeneratedConfig({
+      proxyGroups: [{
+        name: 'Auto',
+        type: 'url-test',
+        url: privateUrl,
+        interval: 300,
+      }],
+      proxyProviders: {
+        private: {
+          type: 'http',
+          'health-check': {
+            enable: true,
+            interval: 300,
+            url: privateUrl,
+          },
+        },
+      },
+    });
+    const client = createMockClient({
+      proxies: {
+        Auto: { name: 'Auto', type: 'URLTest', all: ['Node-A'] },
+        'Node-A': { name: 'Node-A', type: 'Shadowsocks' },
+      },
+      proxyGroups: [{ name: 'Auto', type: 'url-test', url: privateUrl, interval: 300 }],
+      proxyProviders: {
+        private: {
+          name: 'private',
+          type: 'http',
+          vehicleType: 'HTTP',
+          proxies: [{ name: 'Node-A', type: 'Shadowsocks' }],
+        },
+      },
+    });
+
+    const result = await optimizeHealthChecks(
+      client,
+      createDetectionWithGenerated(generatedPath),
+    );
+    const serialized = JSON.stringify(result.facts);
+    expect(serialized).not.toContain('private.example.invalid');
+    expect(serialized).not.toContain('/tenant/path');
+    expect(serialized).not.toContain('secret');
+    expect(serialized).toContain('https://***');
+  });
+
   it('P0-3: fact_hc_config_sources 包含来源元信息', async () => {
     const generatedPath = writeGeneratedConfig({
       proxyGroups: [{

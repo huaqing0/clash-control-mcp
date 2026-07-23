@@ -19,8 +19,9 @@ import {
   configureCodex, configureZcode, configureTrae,
   spawnMcpAndHandshake,
   detectClashVergeApp, validateAdapterBuild, installStagedApp, restoreOfficialApp, recoverInterruptedAppTransactions,
-  acquireAdapterOperationLock, writeTextAtomic, createVerifiedAppBackup, readActiveProfileSnapshot,
+  acquireAdapterOperationLock, createVerifiedAppBackup, readActiveProfileSnapshot,
   findLatestOfficialBackupManifest, writePrivateJsonAtomic,
+  resolveManagedClientSelection, restoreClientConfigBackup,
   assertClashVergeStopped,
 } from './adapter-install-lib.mjs';
 import {
@@ -36,15 +37,14 @@ import {
   acceptanceConstraints,
   allowedAcceptanceClientPaths,
   assertNoActiveAcceptance,
+  loadVerifiedInstalledAcceptance,
   loadActiveAcceptance,
   recoverAcceptanceEnvironment,
 } from './adapter-acceptance-runtime.mjs';
-import { existsSync } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 function parseArgs(argv) {
-  const args = { dryRun: false, clients: null, rotateToken: false, adapterBuild: null, configureOnly: false, allowUnsignedQa: false, noSpawnMcp: false, help: false };
+  const args = { dryRun: false, clients: null, clientsExplicit: false, rotateToken: false, adapterBuild: null, configureOnly: false, allowUnsignedQa: false, noSpawnMcp: false, help: false };
   const list = argv.slice(2);
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -66,8 +66,10 @@ function parseArgs(argv) {
     else if (a === '--clients') {
       const value = list[++i];
       if (!value || value.startsWith('--')) throw new Error('--clients requires a comma-separated list');
+      args.clientsExplicit = true;
       args.clients = value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     } else if (a.startsWith('--clients=')) {
+      args.clientsExplicit = true;
       args.clients = a.slice('--clients='.length).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
       if (args.clients.length === 0) throw new Error('--clients requires a comma-separated list');
     } else throw new Error(`unknown option: ${a}`);
@@ -75,6 +77,9 @@ function parseArgs(argv) {
   if (!args.clients || args.clients.length === 0) args.clients = ['codex', 'zcode', 'trae'];
   const invalid = args.clients.filter((client) => !['codex', 'zcode', 'trae'].includes(client));
   if (invalid.length > 0) throw new Error(`unknown clients: ${invalid.join(', ')}`);
+  if (new Set(args.clients).size !== args.clients.length) {
+    throw new Error('--clients must not contain duplicates');
+  }
   if (args.adapterBuild && args.configureOnly) throw new Error('--adapter-build and --configure-only are mutually exclusive');
   if (args.rotateToken && args.configureOnly) throw new Error('--rotate-token requires a full Adapter Build upgrade and post-restart verification');
   if (args.rotateToken && args.noSpawnMcp) throw new Error('--rotate-token cannot be combined with --no-spawn-mcp');
@@ -88,7 +93,7 @@ async function main() {
 
 Options:
   --dry-run                 预演，零写盘
-  --clients <list>          目标客户端（codex,zcode,trae），默认全部
+  --clients <list>          目标客户端；已安装 Adapter 必须匹配已验证记录
   --rotate-token            轮换 Token（默认保留）
   --adapter-build <path>    新 Adapter .app Build
   --configure-only          仅刷新 MCP 配置
@@ -99,7 +104,7 @@ Options:
   }
 
   log('INFO', `mode: ${args.dryRun ? 'dry-run' : 'live'}`);
-  log('INFO', `clients: ${args.clients.join(', ')}`);
+  log('INFO', `requested clients: ${args.clients.join(', ')}${args.clientsExplicit ? ' (explicit)' : ' (default)'}`);
   log('INFO', `rotate-token: ${args.rotateToken}`);
   if (!args.adapterBuild && !args.configureOnly) {
     throw new Error('--adapter-build is required for upgrade; use --configure-only to refresh MCP configuration only');
@@ -119,16 +124,6 @@ Options:
   const existing = await readCredentialsStrict(CREDENTIALS_PATH);
   log('OK', `existing credentials: protocolVersion=${existing.protocolVersion} endpoint=${existing.endpoint} installationId=${existing.installationId} token=<redacted>`);
 
-  // 2. 解析 Controller 配置（从现有客户端配置提取，保持一致）
-  const clientPaths = getClientConfigPaths(args.clients);
-  const controller = await resolveController(clientPaths);
-  if (!controller) {
-    log('ERROR', 'Controller configuration not found. Cannot upgrade without Controller config.');
-    log('ERROR', 'Run install-adapter.mjs first, or set CLASH_CONTROLLER_URL and CLASH_CONTROLLER_SECRET.');
-    process.exit(1);
-  }
-  log('OK', `Controller resolved from: ${controller.source}`);
-
   const appInfo = await detectClashVergeApp();
   let existingQaAdapterValid = false;
   if (appInfo.detected && !appInfo.supported && args.allowUnsignedQa) {
@@ -143,10 +138,12 @@ Options:
     throw new Error(`cannot safely upgrade Clash Verge: ${appInfo.supportReason ?? 'ambiguous installation'}`);
   }
   let officialRecovery = null;
-  if (args.adapterBuild) {
-    if (!appInfo.isAdapterBuild) {
-      throw new Error('upgrade requires an installed Adapter Build; use install-adapter.mjs for an official Clash Verge App');
-    }
+  let installedAcceptance = null;
+  let recordedClientPaths = null;
+  if (args.adapterBuild && !appInfo.isAdapterBuild) {
+    throw new Error('upgrade requires an installed Adapter Build; use install-adapter.mjs for an official Clash Verge App');
+  }
+  if (appInfo.isAdapterBuild) {
     officialRecovery = await findLatestOfficialBackupManifest();
     if (!officialRecovery) {
       throw new Error('installed Adapter has no verified official restore lineage; refusing upgrade');
@@ -156,7 +153,27 @@ Options:
     if (typeof expectedCurrentHash !== 'string' || expectedCurrentHash !== appInfo.bundleHash) {
       throw new Error('installed Adapter hash does not match its recorded install lineage');
     }
+    installedAcceptance = await loadVerifiedInstalledAcceptance(officialRecovery.manifest);
+    args.clients = resolveManagedClientSelection(
+      args.clients,
+      args.clientsExplicit,
+      installedAcceptance.journal.clients.map((client) => client.name),
+    );
+    recordedClientPaths = Object.fromEntries(
+      installedAcceptance.journal.clients.map((client) => [client.name, client.path]),
+    );
+    log('INFO', `managed clients selected from verified lineage: ${args.clients.join(', ')}`);
   }
+
+  // 2. 解析 Controller 配置（从受安装记录约束的客户端配置提取，保持一致）
+  const clientPaths = recordedClientPaths ?? getClientConfigPaths(args.clients);
+  const controller = await resolveController(clientPaths);
+  if (!controller) {
+    log('ERROR', 'Controller configuration not found. Cannot upgrade without Controller config.');
+    log('ERROR', 'Run install-adapter.mjs first, or set CLASH_CONTROLLER_URL and CLASH_CONTROLLER_SECRET.');
+    process.exit(1);
+  }
+  log('OK', `Controller resolved from: ${controller.source}`);
   if (existingQaAdapterValid) log('WARN', 'existing unsigned Adapter accepted only because --allow-unsigned-qa was explicit');
   if (appInfo.running && !args.configureOnly && !args.dryRun) {
     throw new Error('Clash Verge is running; quit it before upgrading the Adapter Build');
@@ -239,20 +256,24 @@ Options:
       },
       expectedTargetApp: FIXED_CLASH_VERGE_APP,
       credentialsPath: CREDENTIALS_PATH,
-      allowedClientPaths: allowedAcceptanceClientPaths(),
+      allowedClientPaths: allowedAcceptanceClientPaths(installedAcceptance?.journal.clients),
     });
     acceptanceRecord = {
       ...created,
-      constraints: acceptanceConstraints(created.journal),
+      constraints: acceptanceConstraints(
+        created.journal,
+        installedAcceptance?.journal.clients,
+      ),
     };
     log('OK', `durable acceptance journal prepared: ${created.journalPath}`);
   }
   const rollback = async () => {
+    const clientRestoreErrors = [];
     for (const item of transaction.clientBackups) {
-      if (item.backupPath && existsSync(item.backupPath)) {
-        await writeTextAtomic(item.configPath, await readFile(item.backupPath, 'utf8'));
-      } else if (!item.existedBefore && item.configPath && existsSync(item.configPath)) {
-        await unlink(item.configPath);
+      try {
+        await restoreClientConfigBackup(item);
+      } catch (error) {
+        clientRestoreErrors.push(error instanceof Error ? error.message : String(error));
       }
     }
     if (transaction.credentialsChanged) await writeCredentialsAtomic(existing, false);
@@ -270,6 +291,9 @@ Options:
         beforeSwap: assertClashVergeStopped,
       });
     }
+    if (clientRestoreErrors.length > 0) {
+      throw new Error(`client config rollback incomplete: ${clientRestoreErrors.join('; ')}`);
+    }
   };
 
   try {
@@ -285,29 +309,35 @@ Options:
   // 4. 更新同一受管理 MCP 配置（不新增 server key）(P0-2.7)
   log('INFO', `updating managed MCP config (key="${MCP_SERVER_KEY}") for: ${args.clients.join(', ')}`);
   for (const c of args.clients) {
-    const beforeWrite = acceptanceRecord ? async ({ configPath, installedHash }) => {
-      const before = await createAcceptanceFileBackup({
-        sourcePath: configPath,
-        backupPath: join(acceptanceRecord.journal.backupRoot, 'clients', `${c}.before`),
-        backupRoot: acceptanceRecord.journal.backupRoot,
-      });
-      acceptanceRecord.journal = await addAcceptanceClientSnapshot({
-        journalPath: acceptanceRecord.journalPath,
-        ...acceptanceRecord.constraints,
-        client: {
-          name: c,
-          path: resolve(configPath),
-          before,
-          after: { exists: true, hash: installedHash },
-        },
-      });
-    } : undefined;
+    const beforeWrite = acceptanceRecord
+      ? async (change) => {
+        const before = await createAcceptanceFileBackup({
+          sourcePath: change.configPath,
+          backupPath: join(acceptanceRecord.journal.backupRoot, 'clients', `${c}.before`),
+          backupRoot: acceptanceRecord.journal.backupRoot,
+        });
+        acceptanceRecord.journal = await addAcceptanceClientSnapshot({
+          journalPath: acceptanceRecord.journalPath,
+          ...acceptanceRecord.constraints,
+          client: {
+            name: c,
+            path: resolve(change.configPath),
+            before,
+            after: { exists: true, hash: change.installedHash },
+          },
+        });
+      }
+      : undefined;
+    const options = {
+      beforeWrite,
+      configPath: recordedClientPaths?.[c],
+    };
     let result;
-    if (c === 'codex') result = await configureCodex(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
-    else if (c === 'zcode') result = await configureZcode(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
-    else if (c === 'trae') result = await configureTrae(controller, CREDENTIALS_PATH, args.dryRun, { beforeWrite });
+    if (c === 'codex') result = await configureCodex(controller, CREDENTIALS_PATH, args.dryRun, options);
+    else if (c === 'zcode') result = await configureZcode(controller, CREDENTIALS_PATH, args.dryRun, options);
+    else if (c === 'trae') result = await configureTrae(controller, CREDENTIALS_PATH, args.dryRun, options);
     else log('WARN', `unknown client: ${c}`);
-    if (result?.configPath) transaction.clientBackups.push(result);
+    if (!args.dryRun && result?.configPath) transaction.clientBackups.push(result);
   }
 
   // 5. 升级后 MCP 子进程握手 (P0-2.5)
