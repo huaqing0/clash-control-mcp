@@ -1,7 +1,7 @@
 {
   "name": "clash-control-mcp",
   "version": "1.0.0-rc.1",
-  "description": "Secure, transaction-aware MCP server for Clash Verge Rev / Mihomo | 安全事务化 Clash 控制服务",
+  "description": "Adapter-backed, transaction-safe MCP control for Clash Verge Rev / Mihomo | Adapter 强绑定的安全事务化控制服务",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -20,9 +20,14 @@
   "engines": {
     "node": ">=20.19.0"
   },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
   "files": [
     "dist",
-    "scripts/configure-clients.mjs",
     "scripts/adapter-install-lib.mjs",
     "scripts/adapter-app-transaction.mjs",
     "scripts/adapter-patch-lib.mjs",
@@ -54,8 +59,6 @@
     "check:format": "node scripts/check-format.mjs",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "setup": "npm run setup:core-legacy --",
-    "setup:core-legacy": "npm run build && node scripts/configure-clients.mjs",
     "prepack": "npm run clean && npm run build",
     "test": "vitest run",
     "test:watch": "vitest",

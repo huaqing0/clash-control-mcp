@@ -6,12 +6,13 @@
 > 当前版本：`1.0.0-rc.1`。
 
 Clash Control MCP 让 Codex、ZCode、Claude Code 等 MCP 客户端读取、诊断并在
-明确权限边界内管理 Clash Verge Rev。项目包含：
+明确权限边界内管理 Clash Verge Rev。面向普通用户的受支持产品强制包含 Adapter；
+Core-only 只保留为降级恢复和开发路径，不再作为发行安装选项。项目包含：
 
 - Core MCP：环境探测、运行状态、配置审计、Profile/规则链检查、有限运行时操作；
 - 事务与恢复：预览、校验、确认、快照、应用、验证、回滚和重启后恢复；
 - 优化助手：网络、DNS、规则、代理组、健康检查及常见服务的只读证据采集；
-- 可选 Clash Verge Adapter：为经过验证的 Verge 版本提供受认证的持久化写入；
+- 必需的 Clash Verge Adapter：为经过验证的 Verge 版本提供受认证的持久化写入；
 - Adapter 安装、升级、验证、卸载及无签名补丁生命周期工具。
 
 ## 安全边界
@@ -34,88 +35,54 @@ Clash Control MCP 让 Codex、ZCode、Claude Code 等 MCP 客户端读取、诊�
 
 | 组件 | 平台 | Clash Verge Rev | 状态 |
 |---|---|---|---|
-| Core MCP Controller/读取/运行时工具 | macOS；其他 Node.js 平台可使用纯 Controller 能力 | 2.5.1 | 已测试 |
-| Core MCP Controller/读取/运行时工具 | 同上 | 2.0.0+ | 兼容但未完整测试 |
-| Clash Verge Adapter 与生命周期安装器 | macOS | 2.5.1 | 当前唯一接受的上游版本 |
-| 无签名补丁 | macOS Apple Silicon (`arm64`) | 2.5.1 | QA/社区分发，未公证 |
+| 完整 MCP + Adapter 产品 | macOS Apple Silicon (`arm64`) | 2.5.1 | 受支持发行路径 |
+| 无签名补丁 | macOS Apple Silicon (`arm64`) | 2.5.1 | RC 必需组件，未公证 |
+| Core-only 降级模式 | 仅开发/恢复 | 2.0.0+ | 不是用户发行安装路径 |
 | 任意组件 | 任意 | < 2.0.0 | 不支持 |
 
 Node.js 要求：`20.19.0` 或更高版本。
 
-## 从 npm 安装
+## 完整安装（必须安装 Adapter）
+
+`v1.0.0-rc.1` 面向用户仅支持 macOS Apple Silicon、官方 Clash Verge Rev
+`2.5.1` 和 Node.js `20.19.0` 或更高版本。npm 包不再提供 Core-only setup 命令。
+
+1. 安装 MCP 和受控生命周期安装器：
 
 ```bash
-npm install --global clash-control-mcp
+npm install --global clash-control-mcp@next
 ```
 
-通用 MCP 客户端配置：
-
-```json
-{
-  "mcpServers": {
-    "clash-control": {
-      "command": "clash-control-mcp",
-      "args": [],
-      "env": {
-        "CLASH_CONTROLLER_URL": "http://127.0.0.1:9097",
-        "CLASH_CONTROLLER_SECRET": "your-secret"
-      }
-    }
-  }
-}
-```
-
-`CLASH_CONTROLLER_URL` 必须是没有内嵌账号密码、路径、查询参数或 fragment 的
-HTTP(S) origin。默认值为 `http://127.0.0.1:9097`。
-
-Controller secret 位于 Clash Verge 生成配置 `clash-verge.yaml` 的 `secret:` 字段。
-不要把真实 secret 写进仓库、Issue、日志、截图或公开配置。
-
-配置完成后重启 MCP 客户端，并先调用：
-
-```text
-clash.capabilities
-```
-
-## 从源码安装 Core MCP
+2. 从 [`v1.0.0-rc.1` GitHub Release](https://github.com/huaqing0/clash-control-mcp/releases/tag/v1.0.0-rc.1)
+下载 `Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64.zip`，或者使用：
 
 ```bash
-git clone https://github.com/huaqing0/clash-control-mcp.git
-cd clash-control-mcp
-npm ci
-npm run build
-npm run setup -- --all
+gh release download v1.0.0-rc.1 \
+  --repo huaqing0/clash-control-mcp \
+  --pattern 'Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64.zip'
+unzip Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64.zip
 ```
 
-`--all` 配置 Codex 和 ZCode；也可以只选择一个：
+3. Clash Verge 保持运行，先执行零写盘预检：
 
 ```bash
-npm run setup -- --codex
-npm run setup -- --zcode
+clash-control-adapter patch-install \
+  --patch-package "$PWD/Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64" \
+  --dry-run
 ```
 
-该 Core 安装器不会替换 Clash Verge App。它会：
-
-- 探测本地 Controller URL 与 secret；
-- 仅管理 `clash-control` 这个 server key；
-- 拒绝覆盖无法证明由本安装器拥有的现有配置；
-- 拒绝 symlink、hard link、错误 owner 或不安全权限的配置文件；
-- 在原子替换前创建当前用户私有的备份；
-- 不在终端打印 secret。
-
-卸载其管理的配置：
+4. 完全退出 Clash Verge，执行完整安装；随后重启 Clash Verge 和 MCP 客户端并验收：
 
 ```bash
-npm run setup -- --all --uninstall
+clash-control-adapter patch-install \
+  --patch-package "$PWD/Clash-Verge-2.5.1-Adapter-Unsigned-macos-arm64" \
+  --clients codex,zcode,trae
+clash-control-adapter patch-verify
 ```
 
-如果自动探测失败，可仅为本次命令提供环境变量：
-
-```bash
-CLASH_CONTROLLER_URL=http://127.0.0.1:9097 \
-CLASH_CONTROLLER_SECRET='your-secret' \
-npm run setup -- --all
-```
+安装器会探测 Controller、创建可验证备份、写入受管理客户端配置，且不会打印
+Controller secret 或 Adapter token。验证完成后调用 `clash.capabilities`，必须看到
+通过认证的 Adapter 握手才算完整安装。
 
 ## 主要功能
 
@@ -137,7 +104,7 @@ npm run setup -- --all
 ## Clash Verge Adapter
 
 Profile 激活/刷新、持久化 Profile 写入、Verge 内存同步及 Preferences/Hotkeys
-写入需要可选 Adapter。Adapter 只监听 `127.0.0.1:33331`，使用每次安装生成的
+Adapter 是受支持产品的必需组件，只监听 `127.0.0.1:33331`，使用每次安装生成的
 Bearer token。
 
 源码 checkout 中的统一入口：
@@ -158,8 +125,8 @@ npm exec -- clash-control-adapter --help
 - `patch-verify`
 - `patch-uninstall`
 
-完整安装必须提供一个单独构建并经过校验的 Adapter `.app`；本项目不会下载或静默
-替换未知 Clash Verge 客户端。
+完整安装必须使用显式下载的固定版本 Release 补丁，或单独构建并经过校验的
+Adapter `.app`；npm 安装本身不会静默替换 Clash Verge 客户端。
 
 ### 安装流程
 
@@ -261,8 +228,8 @@ clash-control-adapter patch-uninstall
 
 ### Adapter 写工具为什么返回 `BLOCKED`？
 
-当前 Clash Verge App 没有通过 Adapter 认证/版本/capability 检查。Core MCP 的只读
-工具仍可使用；不要绕过 capability gate。
+必需的 Adapter 安装缺失、未完成或不再通过认证/版本/capability 检查。只读回退
+仅用于诊断和恢复，不代表完整安装；不要绕过 capability gate。
 
 ### `PENDING_RESTART` 怎么处理？
 

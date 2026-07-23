@@ -42,12 +42,16 @@ MCP、安装器与补丁生成器源码位于
 
 ## 用户安装
 
+Adapter 是当前受支持发行体验的必需组件，不是可选功能层。npm 只安装 MCP 与
+生命周期命令，不会在安装钩子中静默替换 Clash Verge；用户必须显式运行下面的
+预检和安装事务。
+
 ### 1. 安装 Clash Control MCP
 
 发布到 npm 后可全局安装：
 
 ```bash
-npm install --global clash-control-mcp
+npm install --global clash-control-mcp@next
 ```
 
 从源码测试时，在 MCP 仓库内执行：

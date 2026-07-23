@@ -471,13 +471,13 @@ function packageReadme(manifest) {
 - Clash Verge ${manifest.upstream.version}
 - Adapter ${manifest.adapter.version}
 
-安装前请先安装 Clash Control MCP，并完全退出 Clash Verge。双击 \`Install Adapter.command\` 即可。安装后重启 Clash Verge 和 MCP 客户端，再双击 \`Verify Adapter.command\` 完成验收。
+Adapter 是完整产品的必需组件。安装前请先安装 Clash Control MCP，并完全退出 Clash Verge。双击 \`Install Adapter.command\` 即可。安装后重启 Clash Verge 和 MCP 客户端，再双击 \`Verify Adapter.command\` 完成验收。
 
 安装器会严格检查官方 App 的签名、Bundle ID、版本、架构、规范化全内容哈希和主程序哈希；任何不匹配都会停止。安装前会创建完整可验证备份，失败时自动恢复。\`Uninstall Adapter.command\` 用于恢复原版。
 
-这是无 Apple Developer ID、未公证的测试版本。安装后的 App 使用本机 Ad-hoc 签名，macOS Gatekeeper 不会将其视为已认证开发者版本。请只从项目官方 GitHub 发布页获取，并对照 \`SHA256SUMS.txt\`。
+这是无 Apple Developer ID、未公证的发布候选版。安装后的 App 使用本机 Ad-hoc 签名，macOS Gatekeeper 不会将其视为已认证开发者版本。请只从项目官方 GitHub 发布页获取，并对照 \`SHA256SUMS.txt\`。
 
-补丁包不包含 Clash Verge 源码或完整 App；对应 GPL-3.0 修改源码在项目 GitHub 仓库提供。
+补丁包不包含 Clash Verge 源码或完整 App；对应 GPL-3.0 修改源码在 https://github.com/huaqing0/clash-verge-adapter 提供。
 `;
 }
 
